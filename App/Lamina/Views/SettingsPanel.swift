@@ -199,6 +199,8 @@ struct SettingsPanel: View {
             }
             .buttonStyle(.plain)
 
+            colorRows
+
             if s.bedTypeUnsuitable {
                 Notice(text: "Für dieses Filament ist „\(s.bedType.title)“ nicht vorgesehen.")
             }
@@ -215,6 +217,59 @@ struct SettingsPanel: View {
             NumberRow(title: "Bett 1. Schicht", value: $model.settings.firstLayerBedTemp, unit: "°C", step: 5, range: 0...120, digits: 0)
             NumberRow(title: "Max. Volumenstrom", value: $model.settings.maxVolumetricSpeed, unit: "mm³/s", step: 1, range: 1...80, digits: 1)
             NumberRow(title: "Flussrate", value: $model.settings.flowRatio, unit: "", step: 0.01, range: 0.5...1.5, digits: 3)
+        }
+    }
+
+    /// Farbe wählen oder vom Drucker lesen
+    private var filamentColorBinding: Binding<Color> {
+        Binding(get: { Color(hexString: model.settings.filamentColor) ?? .gray },
+                set: { model.settings.filamentColor = $0.hexString })
+    }
+
+    private static let colorPresets = ["#FFFFFF", "#000000", "#8E8E93", "#E53935", "#FB8C00",
+                                       "#FDD835", "#43A047", "#00ACC1", "#1E88E5", "#8E24AA", "#F06292", "#8D6E63"]
+
+    @ViewBuilder private var colorRows: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Farbe").font(.subheadline).foregroundStyle(.white)
+                Spacer()
+                Text(s.filamentColor.uppercased()).font(.footnote.monospaced()).foregroundStyle(Theme.textSecondary)
+                ColorPicker("Farbe", selection: filamentColorBinding, supportsOpacity: false)
+                    .labelsHidden()
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Self.colorPresets, id: \.self) { hex in
+                        Button { model.settings.filamentColor = hex } label: {
+                            FilamentSwatch(hex: hex, size: 28)
+                                .overlay(Circle().strokeBorder(Theme.accent, lineWidth:
+                                         s.filamentColor.uppercased() == hex ? 2.5 : 0).padding(-3))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+            }
+            Button {
+                Task { await model.readFilamentFromPrinter() }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.filamentSyncBusy { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.triangle.2.circlepath") }
+                    Text("Vom Drucker lesen")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.filamentSyncBusy || !model.printerReady)
+            if let m = model.filamentSyncMessage {
+                Text(m).font(.footnote).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.printerReady {
+                Text("Zum Auslesen zuerst den Drucker im Tab „Drucker“ einrichten.")
+                    .font(.footnote).foregroundStyle(Theme.textTertiary)
+            }
         }
     }
 

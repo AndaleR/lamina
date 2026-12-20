@@ -61,7 +61,7 @@ inline Point64 rotatePt(const Point64& p, double c, double s) {
 }
 
 // Parallele Linien (in globalem Raster, damit Schichten übereinander passen)
-Paths64 fillLines(const Paths64& region, double angleDeg, double spacingMM) {
+Paths64 fillLines(const Paths64& region, double angleDeg, double spacingMM, double offsetMM = 0.0) {
     if (region.empty() || spacingMM <= 0) return {};
     const double a = angleDeg * kPi / 180.0;
     const double c = std::cos(-a), s = std::sin(-a);
@@ -76,8 +76,9 @@ Paths64 fillLines(const Paths64& region, double angleDeg, double spacingMM) {
     const Rect64 b = GetBounds(rot);
     const int64_t sp = std::max<int64_t>(1, toI(spacingMM));
     // Rect64: top = minimales y, bottom = maximales y
-    int64_t y = static_cast<int64_t>(std::floor(static_cast<double>(b.top) / sp)) * sp;
-    if (y < b.top) y += sp;
+    const int64_t off = toI(std::fmod(std::fmod(offsetMM, spacingMM) + spacingMM, spacingMM));
+    int64_t y = static_cast<int64_t>(std::floor(static_cast<double>(b.top - off) / sp)) * sp + off;
+    while (y < b.top) y += sp;
     Paths64 lines;
     for (; y <= b.bottom; y += sp)
         lines.push_back({Point64(b.left - 100, y), Point64(b.right + 100, y)});
@@ -101,6 +102,103 @@ Paths64 fillLines(const Paths64& region, double angleDeg, double spacingMM) {
         result.push_back(std::move(rp));
     }
     return result;
+}
+
+
+// Offene Polylinien am Bereich beschneiden
+Paths64 clipOpen(const Paths64& lines, const Paths64& region) {
+    if (lines.empty() || region.empty()) return {};
+    Clipper64 clip;
+    clip.AddOpenSubject(lines);
+    clip.AddClip(region);
+    Paths64 closedOut, openOut;
+    clip.Execute(ClipType::Intersection, FillRule::EvenOdd, closedOut, openOut);
+    Paths64 res;
+    for (auto& l : openOut) {
+        if (l.size() < 2) continue;
+        if (Distance(l.front(), l.back()) < 0.05 * SCALE && l.size() == 2) continue;
+        res.push_back(std::move(l));
+    }
+    return res;
+}
+
+// Wabenmuster: globales Raster, Kantenlänge e
+Paths64 honeycombLines(const Paths64& region, double e) {
+    if (region.empty() || e <= 0) return {};
+    const Rect64 b = GetBounds(region);
+    const double x0 = static_cast<double>(b.left) / SCALE - 2 * e;
+    const double x1 = static_cast<double>(b.right) / SCALE + 2 * e;
+    const double y0 = static_cast<double>(b.top) / SCALE - 3 * e;
+    const double y1 = static_cast<double>(b.bottom) / SCALE + 3 * e;
+    const double dx = 0.8660254037844386 * e;
+    const long jmin = static_cast<long>(std::floor(x0 / dx));
+    const long jmax = static_cast<long>(std::ceil(x1 / dx));
+    const long rmin = static_cast<long>(std::floor(y0 / (1.5 * e)));
+    const long rmax = static_cast<long>(std::ceil(y1 / (1.5 * e)));
+    Paths64 lines;
+    for (long r = rmin; r <= rmax; ++r) {
+        const double base = r * 1.5 * e;
+        Path64 zig;
+        for (long j = jmin; j <= jmax; ++j) {
+            const bool top = (((j + r) % 2) + 2) % 2 == 1;
+            const double x = j * dx, y = base + (top ? 0.0 : 0.5 * e);
+            zig.push_back(Point64(toI(x), toI(y)));
+            if (!top) // senkrechte Kante nach unten
+                lines.push_back({Point64(toI(x), toI(y)), Point64(toI(x), toI(y + e))});
+        }
+        lines.push_back(std::move(zig));
+    }
+    return clipOpen(lines, region);
+}
+
+// Gyroid-Schnitt bei Höhe z (Periode P in mm), exakte Lösung der Gleichung
+// sin x cos y + sin y cos z + sin z cos x = 0 in Zweigen
+Paths64 gyroidLines(const Paths64& region, double P, double z) {
+    if (region.empty() || P <= 0) return {};
+    const double k = 2.0 * kPi / P;
+    const double zc = std::cos(z * k), zs = std::sin(z * k);
+    const Rect64 b = GetBounds(region);
+    const double ax0 = static_cast<double>(b.left) / SCALE - P, ax1 = static_cast<double>(b.right) / SCALE + P;
+    const double ay0 = static_cast<double>(b.top) / SCALE - P, ay1 = static_cast<double>(b.bottom) / SCALE + P;
+    const double step = P / 16.0;
+    Paths64 lines;
+    const bool alongX = std::fabs(zs) <= std::fabs(zc);
+    // u = Laufrichtung, v = Gegenrichtung
+    const double u0 = alongX ? ax0 : ay0, u1 = alongX ? ax1 : ay1;
+    const double v0 = alongX ? ay0 : ax0, v1 = alongX ? ay1 : ax1;
+    for (int branch = 0; branch < 2; ++branch) {
+        const long kmin = static_cast<long>(std::floor(((v0 * k) - 2 * kPi) / (2 * kPi)));
+        const long kmax = static_cast<long>(std::ceil(((v1 * k) + 2 * kPi) / (2 * kPi)));
+        for (long kk = kmin; kk <= kmax; ++kk) {
+            Path64 path;
+            for (double u = u0; u <= u1 + step; u += step) {
+                const double t = u * k;
+                double v;
+                if (alongX) {
+                    double A = std::sin(t), c = zc, B = -zs * std::cos(t);
+                    if (c < 0) { A = -A; c = -c; B = -B; }
+                    const double R = std::sqrt(A * A + c * c);
+                    const double psi = std::atan2(A, c);
+                    const double as = std::asin(std::clamp(B / R, -1.0, 1.0));
+                    v = (branch == 0 ? as - psi : kPi - as - psi) + 2 * kPi * kk;
+                } else {
+                    double A = std::cos(t), s = zs, B = -zc * std::sin(t);
+                    if (s < 0) { A = -A; s = -s; B = -B; }
+                    const double R = std::sqrt(A * A + s * s);
+                    const double th = std::atan2(s, A);
+                    const double as = std::asin(std::clamp(B / R, -1.0, 1.0));
+                    v = (branch == 0 ? as - th : kPi - as - th) + 2 * kPi * kk;
+                }
+                const double vm = v / k;
+                if (vm < v0 - P || vm > v1 + P) { if (path.size() > 1) lines.push_back(path); path.clear(); continue; }
+                path.push_back(alongX ? Point64(toI(u), toI(vm)) : Point64(toI(vm), toI(u)));
+            }
+            if (path.size() > 1) lines.push_back(std::move(path));
+        }
+    }
+    Paths64 res = clipOpen(lines, region);
+    for (auto& l : res) l = SimplifyPath(l, 0.02 * SCALE);
+    return res;
 }
 
 // Linien nach nächstem Nachbarn sortieren; nahe Enden zu Zickzack verbinden
@@ -394,6 +492,37 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
                         }
                         break;
                     }
+                    case SL_INFILL_HONEYCOMB: {
+                        lines = honeycombLines(sparse, 1.1547005 * w / dens);
+                        orderLines(std::move(lines), SL_PATH_SPARSE_INFILL, 0.05, sparse, pos, out);
+                        lines.clear();
+                        break;
+                    }
+                    case SL_INFILL_GYROID: {
+                        lines = gyroidLines(sparse, 2.4 * w / dens, L.z);
+                        break;
+                    }
+                    case SL_INFILL_CUBIC: {
+                        const double sp = 3.0 * w / dens;
+                        for (double a : {0.0, 60.0, 120.0}) {
+                            Paths64 p = fillLines(sparse, a, sp, L.z);
+                            lines.insert(lines.end(), p.begin(), p.end());
+                        }
+                        break;
+                    }
+                    case SL_INFILL_CONCENTRIC: {
+                        const double sp = w / dens;
+                        Paths64 loops;
+                        double d = w * 0.5;
+                        for (int n = 0; n < 400; ++n, d += sp) {
+                            Paths64 lp = offset(sparse, -d);
+                            if (lp.empty()) break;
+                            lp = SimplifyPaths(lp, 0.01 * SCALE);
+                            loops.insert(loops.end(), lp.begin(), lp.end());
+                        }
+                        orderLoops(std::move(loops), SL_PATH_SPARSE_INFILL, false, pos, out);
+                        break;
+                    }
                     default: { // Grid
                         for (double a : {45.0, 135.0}) {
                             Paths64 p = fillLines(sparse, a, 2.0 * w / dens);
@@ -402,7 +531,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
                         break;
                     }
                 }
-                orderLines(std::move(lines), SL_PATH_SPARSE_INFILL, 0, sparse, pos, out);
+                if (!lines.empty()) orderLines(std::move(lines), SL_PATH_SPARSE_INFILL, 0, sparse, pos, out);
             }
         }
     }

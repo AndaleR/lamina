@@ -135,6 +135,52 @@ final class AppModel {
         }
     }
 
+    var filamentSyncMessage: String?
+    var filamentSyncBusy = false
+
+    /// Das Fach des Druckers, das zur gewählten Filamentquelle passt
+    func trayForSelectedSource(in trays: [AMSTray]) -> AMSTray? {
+        guard let p = printer else { return nil }
+        switch p.source {
+        case .external: return trays.first { $0.isExternal }
+        case .amsHT: return trays.first { $0.isHT }
+        case .ams: return trays.first { $0.amsId == 0 && $0.slot == max(0, min(3, p.amsSlot - 1)) }
+        }
+    }
+
+    /// Liest Farbe (und Typ) des gewählten Fachs vom Drucker
+    func readFilamentFromPrinter() async {
+        guard let p = printer, printerReady else {
+            filamentSyncMessage = "Bitte zuerst im Tab „Drucker“ Adresse, Seriennummer und Zugangscode eintragen."
+            return
+        }
+        filamentSyncBusy = true
+        filamentSyncMessage = nil
+        defer { filamentSyncBusy = false }
+        do {
+            let st = try await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode)
+            guard let tray = trayForSelectedSource(in: st.trays) else {
+                filamentSyncMessage = st.trays.isEmpty
+                    ? "Der Drucker hat keine Filamentdaten gemeldet."
+                    : "Für die gewählte Quelle (\(p.source.title)) meldet der Drucker kein Fach."
+                return
+            }
+            guard let hex = tray.colorHex else {
+                filamentSyncMessage = "\(tray.title): kein Filament erkannt."
+                return
+            }
+            settings.filamentColor = hex
+            let name = tray.subBrand.isEmpty ? tray.type : tray.subBrand
+            var text = "\(tray.title): \(name.isEmpty ? "Farbe" : name) \(hex) übernommen."
+            if !tray.type.isEmpty, tray.type.uppercased() != settings.filamentType.uppercased() {
+                text += " Achtung: im Drucker liegt \(tray.type), gewählt ist \(settings.filamentType)."
+            }
+            filamentSyncMessage = text
+        } catch {
+            filamentSyncMessage = error.localizedDescription
+        }
+    }
+
     var diagnosticLines: [BambuDiagnostics.Line] = []
     var diagnosing = false
 

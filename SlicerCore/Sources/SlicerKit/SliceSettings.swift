@@ -2,13 +2,17 @@ import Foundation
 import SlicerEngine
 
 public enum InfillPattern: Int, Codable, CaseIterable, Identifiable, Sendable {
-    case grid = 0, lines = 1, triangles = 2
+    case grid = 0, lines = 1, triangles = 2, honeycomb = 3, gyroid = 4, cubic = 5, concentric = 6
     public var id: Int { rawValue }
     public var title: String {
         switch self {
         case .grid: return "Gitter"
         case .lines: return "Linien"
         case .triangles: return "Dreiecke"
+        case .honeycomb: return "Wabe"
+        case .gyroid: return "Gyroid"
+        case .cubic: return "Kubisch"
+        case .concentric: return "Konzentrisch"
         }
     }
 }
@@ -225,7 +229,11 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         if let d = r.processDouble("sparse_infill_density") { infillDensity = d / 100 }
         switch r.process("sparse_infill_pattern") ?? "" {
         case "line", "zig-zag", "rectilinear", "alignedrectilinear": infillPattern = .lines
-        case "triangles", "tri-hexagon", "stars", "adaptivecubic": infillPattern = .triangles
+        case "triangles", "tri-hexagon", "stars": infillPattern = .triangles
+        case "honeycomb", "3dhoneycomb": infillPattern = .honeycomb
+        case "gyroid": infillPattern = .gyroid
+        case "cubic", "adaptivecubic", "supportcubic", "lightning": infillPattern = .cubic
+        case "concentric": infillPattern = .concentric
         default: infillPattern = .grid
         }
         speedOuterWall = r.processDouble("outer_wall_speed") ?? speedOuterWall

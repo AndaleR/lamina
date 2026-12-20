@@ -8,7 +8,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 
 - STL- und 3MF-Import (auch mehrteilige Bambu-Studio-Projekte mit Platten)
 - Mehrere Objekte: verschieben (Zahlen oder Finger), drehen, skalieren, duplizieren, automatisch anordnen
-- Slicen auf allen CPU-Kernen, Wände, Top/Bottom, Infill, Stützen, Skirt/Brim, Rückzug mit Wischen und Z-Hop
+- Slicen auf allen CPU-Kernen, Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim, Rückzug mit Wischen und Z-Hop
 - **Alle Bambu-Lab-Drucker** (A1 mini, A1, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2S, H2D,
   H2D Pro, H2C, H3C) mit 0,2/0,4/0,6/0,8-mm-Düsen
 - Original-Profile aus Bambu Studio: Prozess-Voreinstellungen (0.08–0.28 mm), alle Filamente des Druckers
@@ -59,7 +59,7 @@ python3 Tools/gen_bambu_profiles.py <BambuStudio>/resources/profiles/BBL \
 SlicerCore/                    Swift-Package
   Sources/SlicerEngine/        C++-Kern + C-Schnittstelle (include/slicer_engine.h)
     slicing.cpp                Mesh-Indizierung, Schnitt mit Z-Ebenen
-    regions.cpp                Wände, Top/Bottom, Infill, Stützen, Skirt/Brim
+    regions.cpp                Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim
     gcode.cpp                  G-Code, Zeitschätzung, Lüfter, Wischen, Druckervorlagen
     templ.cpp                  Auswertung der Bambu-Studio-Vorlagen
     package.cpp                .gcode.3mf (ZIP, MD5, Metadaten)

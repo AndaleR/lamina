@@ -117,6 +117,25 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
     public var shortModel: String { model.replacingOccurrences(of: "Bambu Lab ", with: "") }
 }
 
+/// Ein Filamentfach, wie es der Drucker meldet (AMS, AMS HT oder externe Spule)
+public struct AMSTray: Sendable, Identifiable {
+    public let amsId: Int          // 0–3 AMS, 128+ AMS HT, 254/255 externe Spule
+    public let slot: Int           // 0-basiert
+    public let colorHex: String?   // „#RRGGBB“, nil bei leerem Fach
+    public let type: String        // z. B. „PLA“
+    public let trayInfoIdx: String // Bambu-Filament-ID, z. B. „GFA00“
+    public let subBrand: String    // z. B. „PLA Basic“
+    public var id: String { "\(amsId)-\(slot)" }
+    public var isExternal: Bool { amsId >= 254 }
+    public var isHT: Bool { amsId >= 128 && amsId < 254 }
+    public var isEmpty: Bool { colorHex == nil && type.isEmpty }
+    public var title: String {
+        if isExternal { return "Externe Spule" }
+        if isHT { return "AMS HT" }
+        return "AMS \(amsId + 1) · Fach \(slot + 1)"
+    }
+}
+
 public struct PrinterStatus: Sendable {
     public let state: String           // IDLE, RUNNING, PAUSE, FINISH, FAILED …
     public let nozzleTemp: Double?
@@ -124,6 +143,7 @@ public struct PrinterStatus: Sendable {
     public let percent: Int?
     public let remainingMinutes: Int?
     public let jobName: String?
+    public var trays: [AMSTray] = []
 
     public var isBusy: Bool { ["RUNNING", "PREPARE", "PAUSE", "SLICING"].contains(state.uppercased()) }
 
@@ -157,6 +177,16 @@ public enum BambuLANClient {
             let payload = #"{"pushing":{"sequence_id":"1","command":"pushall"}}"#
             let json = try mqtt(config: config, accessCode: accessCode, payload: payload,
                                 waitFor: "\"gcode_state\"", waitSeconds: 10)
+            return parseStatus(json)
+        }.value
+    }
+
+    /// Fragt Status samt Filamentfächern ab (wartet auf einen Bericht mit Fachdaten).
+    public static func statusWithTrays(config: BambuPrinterConfig, accessCode: String) async throws -> PrinterStatus {
+        try await Task.detached(priority: .userInitiated) {
+            let payload = #"{"pushing":{"sequence_id":"1","command":"pushall"}}"#
+            let json = try mqtt(config: config, accessCode: accessCode, payload: payload,
+                                waitFor: "\"tray_color\"", waitSeconds: 10)
             return parseStatus(json)
         }.value
     }
@@ -296,7 +326,44 @@ public enum BambuLANClient {
                              bedTemp: num("bed_temper"),
                              percent: num("mc_percent").map { Int($0) },
                              remainingMinutes: num("mc_remaining_time").map { Int($0) },
-                             jobName: p["subtask_name"] as? String)
+                             jobName: p["subtask_name"] as? String,
+                             trays: parseTrays(p))
+    }
+
+    /// Filamentfächer aus dem pushall-Bericht (print.ams.ams[].tray[] und print.vt_tray)
+    static func parseTrays(_ p: [String: Any]) -> [AMSTray] {
+        func int(_ v: Any?) -> Int? {
+            if let i = v as? Int { return i }
+            if let s = v as? String { return Int(s) }
+            return nil
+        }
+        func tray(amsId: Int, _ t: [String: Any], fallbackSlot: Int) -> AMSTray {
+            var hex: String?
+            if let c = t["tray_color"] as? String, c.count >= 6 {
+                let rgb = String(c.prefix(6)).uppercased()
+                let alpha = c.count >= 8 ? String(c.suffix(2)) : "FF"
+                // 00000000 = nichts eingelegt / unbekannt
+                if !(rgb == "000000" && alpha == "00") { hex = "#" + rgb }
+            }
+            let type = (t["tray_type"] as? String) ?? ""
+            return AMSTray(amsId: amsId, slot: int(t["id"]) ?? fallbackSlot,
+                           colorHex: type.isEmpty && hex == nil ? nil : hex, type: type,
+                           trayInfoIdx: (t["tray_info_idx"] as? String) ?? "",
+                           subBrand: (t["tray_sub_brands"] as? String) ?? "")
+        }
+        var result: [AMSTray] = []
+        if let ams = p["ams"] as? [String: Any], let units = ams["ams"] as? [[String: Any]] {
+            for u in units {
+                let uid = int(u["id"]) ?? 0
+                for (i, t) in ((u["tray"] as? [[String: Any]]) ?? []).enumerated() {
+                    result.append(tray(amsId: uid, t, fallbackSlot: i))
+                }
+            }
+        }
+        if let vt = p["vt_tray"] as? [String: Any] {
+            result.append(tray(amsId: int(vt["id"]) ?? 254, vt, fallbackSlot: 0))
+        }
+        return result
     }
 
     static func interpretPrintReply(_ json: String) -> String {

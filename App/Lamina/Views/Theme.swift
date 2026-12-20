@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Gestaltung „Werkstatt bei Nacht“: Graphit-Flächen, ein warmes Filament-Orange als Akzent.
 enum Theme {
@@ -36,6 +41,21 @@ extension Color {
         if s.hasPrefix("#") { s.removeFirst() }
         guard s.count >= 6, let v = UInt32(s.prefix(6), radix: 16) else { return nil }
         self.init(hex: v)
+    }
+
+    /// „#RRGGBB“ (sRGB)
+    var hexString: String {
+        #if canImport(UIKit)
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
+        let ns = NSColor(self).usingColorSpace(.sRGB) ?? .black
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #endif
+        func c(_ x: CGFloat) -> Int { max(0, min(255, Int((x * 255).rounded()))) }
+        return String(format: "#%02X%02X%02X", c(r), c(g), c(b))
     }
 }
 
