@@ -1,0 +1,526 @@
+import SceneKit
+import SlicerKit
+import SwiftUI
+
+/// 3D-Ansicht von Druckbett, Objekten und Werkzeugwegen (SceneKit, Metal).
+struct PlateSceneView: UIViewRepresentable {
+    let model: AppModel
+
+    func makeCoordinator() -> SceneCoordinator { SceneCoordinator(model: model) }
+
+    func makeUIView(context: Context) -> SCNView {
+        let v = SCNView(frame: .zero)
+        context.coordinator.setup(view: v)
+        return v
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {
+        // Alle hier gelesenen Eigenschaften des Modells werden von SwiftUI beobachtet.
+        context.coordinator.sync()
+    }
+}
+
+@MainActor
+final class SceneCoordinator: NSObject {
+    let model: AppModel
+    private weak var view: SCNView?
+    private let scene = SCNScene()
+    /// Wandelt Bett-Koordinaten (Z oben) in SceneKit-Koordinaten (Y oben) um.
+    private let world = SCNNode()
+    private let bedNode = SCNNode()
+    private let objectsRoot = SCNNode()
+    private let pathsRoot = SCNNode()
+    private let cameraNode = SCNNode()
+    private let keyLight = SCNNode()
+
+    private var objectNodes: [UUID: SCNNode] = [:]
+    private var geometryCache: [ObjectIdentifier: SCNGeometry] = [:]
+
+    private var builtResult: SliceResult? // starke Referenz, damit die Identität eindeutig bleibt
+    private var builtHidden: Set<PathKind> = []
+    private var layerNodes: [SCNNode?] = []
+    private var buildTask: Task<Void, Never>?
+
+    private var lastBed = SIMD4<Double>(0, 0, 0, -1)
+    private var lastCameraToken = -1
+
+    private var pan: UIPanGestureRecognizer!
+    private var dragOffset = SIMD2<Double>(0, 0)
+
+    init(model: AppModel) { self.model = model }
+
+    // MARK: Aufbau
+
+    func setup(view v: SCNView) {
+        view = v
+        v.scene = scene
+        v.backgroundColor = UIColor(red: 0.047, green: 0.055, blue: 0.071, alpha: 1)
+        scene.background.contents = SceneCoordinator.backdrop()
+        scene.lightingEnvironment.contents = SceneCoordinator.backdrop()
+        scene.lightingEnvironment.intensity = 1.6
+        v.antialiasingMode = .multisampling4X
+        v.autoenablesDefaultLighting = false
+        v.allowsCameraControl = true
+        v.preferredFramesPerSecond = 60
+
+        world.eulerAngles.x = -.pi / 2
+        scene.rootNode.addChildNode(world)
+        world.addChildNode(bedNode)
+        world.addChildNode(objectsRoot)
+        world.addChildNode(pathsRoot)
+
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 520
+        ambient.light?.color = UIColor(red: 0.78, green: 0.83, blue: 0.95, alpha: 1)
+        scene.rootNode.addChildNode(ambient)
+
+        // Hauptlicht von oben mit weichen Schatten
+        let key = SCNLight()
+        key.type = .directional
+        key.intensity = 1700
+        key.color = UIColor(red: 1.0, green: 0.97, blue: 0.92, alpha: 1)
+        key.castsShadow = true
+        key.shadowMode = .deferred
+        key.shadowRadius = 8
+        key.shadowSampleCount = 12
+        key.shadowColor = UIColor(white: 0, alpha: 0.45)
+        key.automaticallyAdjustsShadowProjection = true
+        keyLight.light = key
+        keyLight.eulerAngles = SCNVector3(-1.05, 0.55, 0)
+        scene.rootNode.addChildNode(keyLight)
+
+        // Kühles Gegenlicht für Kanten
+        let rim = SCNNode()
+        rim.light = SCNLight()
+        rim.light?.type = .directional
+        rim.light?.intensity = 650
+        rim.light?.color = UIColor(red: 0.55, green: 0.7, blue: 1.0, alpha: 1)
+        rim.eulerAngles = SCNVector3(-0.5, .pi * 0.85, 0)
+        scene.rootNode.addChildNode(rim)
+
+        let cam = SCNCamera()
+        cam.zNear = 1
+        cam.zFar = 5000
+        cam.fieldOfView = 45
+        cameraNode.camera = cam
+        scene.rootNode.addChildNode(cameraNode)
+        v.pointOfView = cameraNode
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        v.addGestureRecognizer(tap)
+        pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.isEnabled = false
+        v.addGestureRecognizer(pan)
+    }
+
+    private func resetCamera() {
+        let s = model.settings
+        let bx = Float(s.bedSizeX), by = Float(s.bedSizeY)
+        let ox = Float(s.bedOriginX), oy = Float(s.bedOriginY)
+        let center = SCNVector3(ox + bx / 2, 0, -(oy + by / 2))
+        cameraNode.position = SCNVector3(ox + bx / 2, max(bx, by) * 1.2, -(oy + by / 2) + max(bx, by) * 1.3)
+        cameraNode.look(at: center)
+        view?.pointOfView = cameraNode
+        view?.defaultCameraController.interactionMode = .orbitTurntable
+        view?.defaultCameraController.inertiaEnabled = true
+        view?.defaultCameraController.target = center
+    }
+
+    private func rebuildBed() {
+        bedNode.childNodes.forEach { $0.removeFromParentNode() }
+        let st = model.settings
+        let ox = Float(st.bedOriginX), oy = Float(st.bedOriginY)
+        let bx = Float(st.bedSizeX), by = Float(st.bedSizeY), bz = Float(st.maxHeight)
+
+        // Druckplatte mit leichtem Rand
+        let frame = SCNBox(width: CGFloat(bx + 16), height: CGFloat(by + 16), length: 6, chamferRadius: 5)
+        let fm = SCNMaterial()
+        fm.lightingModel = .physicallyBased
+        fm.diffuse.contents = UIColor(red: 0.09, green: 0.1, blue: 0.12, alpha: 1)
+        fm.roughness.contents = 0.6
+        fm.metalness.contents = 0.4
+        frame.materials = [fm]
+        let frameNode = SCNNode(geometry: frame)
+        frameNode.position = SCNVector3(ox + bx / 2, oy + by / 2, -3.6)
+        bedNode.addChildNode(frameNode)
+
+        let plate = SCNBox(width: CGFloat(bx), height: CGFloat(by), length: 1.2, chamferRadius: 2)
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.diffuse.contents = SceneCoordinator.plateColor(st.bedType)
+        m.roughness.contents = st.bedType == .highTemp ? 0.35 : 0.85
+        m.metalness.contents = st.bedType == .texturedPEI ? 0.35 : 0.1
+        plate.materials = [m]
+        let plateNode = SCNNode(geometry: plate)
+        plateNode.position = SCNVector3(ox + bx / 2, oy + by / 2, -0.61)
+        bedNode.addChildNode(plateNode)
+
+        // Raster: fein alle 10 mm, kräftiger alle 50 mm
+        var minor: [SIMD3<Float>] = [], major: [SIMD3<Float>] = []
+        var x: Float = 0
+        while x <= bx + 0.01 {
+            let line = [SIMD3(ox + x, oy, 0.03), SIMD3(ox + x, oy + by, 0.03)]
+            if Int(x.rounded()) % 50 == 0 { major += line } else { minor += line }
+            x += 10
+        }
+        var y: Float = 0
+        while y <= by + 0.01 {
+            let line = [SIMD3(ox, oy + y, 0.03), SIMD3(ox + bx, oy + y, 0.03)]
+            if Int(y.rounded()) % 50 == 0 { major += line } else { minor += line }
+            y += 10
+        }
+        bedNode.addChildNode(SCNNode(geometry: SceneCoordinator.lineGeometry(
+            points: minor, colors: nil, color: UIColor(white: 1, alpha: 0.07))))
+        bedNode.addChildNode(SCNNode(geometry: SceneCoordinator.lineGeometry(
+            points: major, colors: nil, color: UIColor(white: 1, alpha: 0.16))))
+
+        // Bauraum als feiner Rahmen
+        let c: [SIMD3<Float>] = [
+            SIMD3(ox, oy, 0), SIMD3(ox + bx, oy, 0), SIMD3(ox + bx, oy + by, 0), SIMD3(ox, oy + by, 0),
+            SIMD3(ox, oy, bz), SIMD3(ox + bx, oy, bz), SIMD3(ox + bx, oy + by, bz), SIMD3(ox, oy + by, bz)
+        ]
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+        var vol: [SIMD3<Float>] = []
+        for (a, b) in edges { vol.append(c[a]); vol.append(c[b]) }
+        bedNode.addChildNode(SCNNode(geometry: SceneCoordinator.lineGeometry(
+            points: vol, colors: nil, color: UIColor(red: 1, green: 0.48, blue: 0.1, alpha: 0.22))))
+
+        // Ursprung markieren (vorne links)
+        let axes = SceneCoordinator.lineGeometry(
+            points: [SIMD3(ox, oy, 0.06), SIMD3(ox + 25, oy, 0.06), SIMD3(ox, oy, 0.06), SIMD3(ox, oy + 25, 0.06)],
+            colors: [SIMD4(1, 0.35, 0.35, 1), SIMD4(1, 0.35, 0.35, 1), SIMD4(0.3, 0.9, 0.55, 1), SIMD4(0.3, 0.9, 0.55, 1)],
+            color: .white)
+        bedNode.addChildNode(SCNNode(geometry: axes))
+
+        // Schattenbereich an das Bett anpassen
+        keyLight.light?.orthographicScale = CGFloat(max(bx, by) * 0.75)
+        keyLight.position = SCNVector3(ox + bx / 2, max(bx, by), -(oy + by / 2))
+    }
+
+    nonisolated static func plateColor(_ bed: BedType) -> UIColor {
+        switch bed {
+        case .texturedPEI: return UIColor(red: 0.24, green: 0.2, blue: 0.14, alpha: 1)
+        case .highTemp: return UIColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 1)
+        case .cool, .superTack: return UIColor(red: 0.16, green: 0.17, blue: 0.2, alpha: 1)
+        case .engineering: return UIColor(red: 0.2, green: 0.2, blue: 0.21, alpha: 1)
+        }
+    }
+
+    /// Hintergrund mit sanftem Verlauf
+    static func backdrop() -> UIImage {
+        let size = CGSize(width: 16, height: 512)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let colors = [UIColor(red: 0.105, green: 0.118, blue: 0.15, alpha: 1).cgColor,
+                          UIColor(red: 0.047, green: 0.055, blue: 0.071, alpha: 1).cgColor]
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
+                                  locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+        }
+    }
+
+    /// Filamentfarbe für die Darstellung (sehr dunkle Farben etwas aufhellen)
+    static func displayColor(hex: String) -> UIColor {
+        var s = hex.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count >= 6, let v = UInt32(s.prefix(6), radix: 16) else {
+            return UIColor(red: 1, green: 0.48, blue: 0.1, alpha: 1)
+        }
+        var r = CGFloat((v >> 16) & 0xFF) / 255, g = CGFloat((v >> 8) & 0xFF) / 255, b = CGFloat(v & 0xFF) / 255
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if lum < 0.3 {
+            let lift = 0.3 - lum
+            r += lift; g += lift; b += lift
+        }
+        return UIColor(red: min(1, r), green: min(1, g), blue: min(1, b), alpha: 1)
+    }
+
+    // MARK: Abgleich mit dem Modell
+
+    func sync() {
+        guard let v = view else { return }
+        let st = model.settings
+        let bed = SIMD4(st.bedSizeX, st.bedSizeY, st.maxHeight,
+                        Double(BedType.allCases.firstIndex(of: st.bedType) ?? 0))
+        if bed != lastBed {
+            lastBed = bed
+            rebuildBed()
+        }
+        if model.cameraResetToken != lastCameraToken {
+            lastCameraToken = model.cameraResetToken
+            resetCamera()
+        }
+
+        let moving = model.moveMode && model.selectedID != nil && model.mode == .prepare
+        v.allowsCameraControl = !moving
+        pan.isEnabled = moving
+
+        syncObjects()
+        syncPreview()
+    }
+
+    private func syncObjects() {
+        let objs = model.objects
+        let selected = model.selectedID
+        let inPreview = model.mode == .preview
+        let showModels = !inPreview || model.showModelsInPreview
+        let s = model.settings
+
+        let ids = Set(objs.map(\.id))
+        for (id, node) in objectNodes where !ids.contains(id) {
+            node.removeFromParentNode()
+            objectNodes[id] = nil
+        }
+        // Nicht mehr verwendete Geometrien freigeben
+        let meshIDs = Set(objs.map { ObjectIdentifier($0.mesh) })
+        geometryCache = geometryCache.filter { meshIDs.contains($0.key) }
+
+        for o in objs {
+            let node: SCNNode
+            if let n = objectNodes[o.id] {
+                node = n
+            } else {
+                let key = ObjectIdentifier(o.mesh)
+                let base = geometryCache[key] ?? SceneCoordinator.meshGeometry(o.mesh)
+                geometryCache[key] = base
+                guard let geo = base.copy() as? SCNGeometry else { continue }
+                let mat = SCNMaterial()
+                mat.lightingModel = .physicallyBased
+                mat.roughness.contents = 0.5
+                mat.metalness.contents = 0.0
+                mat.isDoubleSided = true
+                geo.materials = [mat]
+                node = SCNNode(geometry: geo)
+                node.name = o.id.uuidString
+                objectsRoot.addChildNode(node)
+                objectNodes[o.id] = node
+            }
+            node.simdTransform = SceneCoordinator.toFloat(o.transform)
+            node.isHidden = !showModels
+            node.opacity = inPreview ? 0.25 : 1.0
+
+            let fits = o.fits(bedX: s.bedSizeX, bedY: s.bedSizeY, maxZ: s.maxHeight)
+            let mat = node.geometry?.firstMaterial
+            mat?.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: s.filamentColor)
+                                         : UIColor(red: 0.85, green: 0.18, blue: 0.2, alpha: 1)
+            mat?.emission.contents = (o.id == selected && !inPreview)
+                ? UIColor(red: 0.30, green: 0.12, blue: 0.0, alpha: 1) : UIColor.black
+            node.castsShadow = !inPreview
+        }
+    }
+
+    private func syncPreview() {
+        let inPreview = model.mode == .preview
+        pathsRoot.isHidden = !inPreview
+        guard let result = model.result else {
+            clearPaths()
+            return
+        }
+        let hidden = model.hiddenKinds
+        if builtResult !== result || builtHidden != hidden {
+            clearPaths()
+            builtResult = result
+            builtHidden = hidden
+            layerNodes = Array(repeating: nil, count: result.layerCount)
+            startBuilding(result: result, hidden: hidden)
+        }
+        let current = min(model.previewLayer, max(0, result.layerCount - 1))
+        let only = model.onlyCurrentLayer
+        for (i, n) in layerNodes.enumerated() {
+            guard let n else { continue }
+            n.isHidden = only ? (i != current) : (i > current)
+            n.opacity = (i == current || only) ? 1.0 : 0.85
+        }
+    }
+
+    private func clearPaths() {
+        buildTask?.cancel()
+        buildTask = nil
+        pathsRoot.childNodes.forEach { $0.removeFromParentNode() }
+        layerNodes = []
+        builtResult = nil
+    }
+
+    /// Baut die Schichten im Hintergrund auf, aktuelle Schicht zuerst sichtbar.
+    private func startBuilding(result: SliceResult, hidden: Set<PathKind>) {
+        let count = result.layerCount
+        buildTask = Task { [weak self] in
+            let batch = 12
+            var start = 0
+            while start < count {
+                if Task.isCancelled { return }
+                let range = start..<min(count, start + batch)
+                let meshes = await Task.detached(priority: .userInitiated) {
+                    range.map { SceneCoordinator.layerLines(result: result, layer: $0, hidden: hidden) }
+                }.value
+                guard let self, !Task.isCancelled, self.builtResult === result else { return }
+                for (offset, lm) in meshes.enumerated() {
+                    let li = range.lowerBound + offset
+                    guard lm.points.count >= 2 else { continue }
+                    let node = SCNNode(geometry: SceneCoordinator.lineGeometry(points: lm.points, colors: lm.colors,
+                                                                               color: .white))
+                    node.name = "layer\(li)"
+                    self.pathsRoot.addChildNode(node)
+                    if li < self.layerNodes.count { self.layerNodes[li] = node }
+                }
+                self.syncVisibility()
+                start += batch
+            }
+        }
+    }
+
+    private func syncVisibility() {
+        guard let result = model.result else { return }
+        let current = min(model.previewLayer, max(0, result.layerCount - 1))
+        let only = model.onlyCurrentLayer
+        for (i, n) in layerNodes.enumerated() {
+            n?.isHidden = only ? (i != current) : (i > current)
+        }
+    }
+
+    // MARK: Gesten
+
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        guard let v = view, model.mode == .prepare else { return }
+        let p = g.location(in: v)
+        let hits = v.hitTest(p, options: [
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .rootNode: objectsRoot,
+            .ignoreHiddenNodes: true
+        ])
+        if let name = hits.first?.node.name, let id = UUID(uuidString: name) {
+            model.selectedID = id
+        } else {
+            model.selectedID = nil
+            model.moveMode = false
+        }
+    }
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        guard let v = view, let obj = model.selected, let bedPt = bedPoint(at: g.location(in: v), in: v) else { return }
+        switch g.state {
+        case .began:
+            dragOffset = obj.position - bedPt
+        case .changed:
+            obj.position = bedPt + dragOffset
+        case .ended, .cancelled:
+            obj.position = bedPt + dragOffset
+            model.objectChanged()
+        default:
+            break
+        }
+    }
+
+    /// Schnittpunkt des Sehstrahls mit der Bettebene (Z = 0), in mm
+    private func bedPoint(at p: CGPoint, in v: SCNView) -> SIMD2<Double>? {
+        let near = v.unprojectPoint(SCNVector3(Float(p.x), Float(p.y), 0))
+        let far = v.unprojectPoint(SCNVector3(Float(p.x), Float(p.y), 1))
+        let a = world.simdConvertPosition(SIMD3(near.x, near.y, near.z), from: nil)
+        let b = world.simdConvertPosition(SIMD3(far.x, far.y, far.z), from: nil)
+        let dz = b.z - a.z
+        guard abs(dz) > 1e-6 else { return nil }
+        let t = -a.z / dz
+        guard t > 0 else { return nil }
+        let hit = a + (b - a) * t
+        return SIMD2(Double(hit.x), Double(hit.y))
+    }
+
+    // MARK: Geometrie-Helfer
+
+    struct LayerLines: Sendable {
+        var points: [SIMD3<Float>] = []
+        var colors: [SIMD4<Float>] = []
+    }
+
+    nonisolated static func color(for kind: PathKind) -> SIMD4<Float> {
+        switch kind {
+        case .outerWall: return SIMD4(1.0, 0.48, 0.10, 1)
+        case .innerWall: return SIMD4(1.0, 0.80, 0.27, 1)
+        case .solidInfill: return SIMD4(0.93, 0.30, 0.42, 1)
+        case .sparseInfill: return SIMD4(0.62, 0.36, 0.95, 1)
+        case .support: return SIMD4(0.22, 0.83, 0.60, 1)
+        case .supportInterface: return SIMD4(0.35, 0.71, 1.0, 1)
+        case .skirtBrim: return SIMD4(0.70, 0.72, 0.78, 1)
+        }
+    }
+
+    nonisolated static func layerLines(result: SliceResult, layer: Int, hidden: Set<PathKind>) -> LayerLines {
+        var out = LayerLines()
+        let z = Float(result.layerZ(layer))
+        for path in result.paths(layer: layer) where !hidden.contains(path.kind) {
+            let c = color(for: path.kind)
+            let pts = path.points
+            guard pts.count >= 2 else { continue }
+            for k in 1..<pts.count {
+                out.points.append(SIMD3(pts[k - 1].x, pts[k - 1].y, z))
+                out.points.append(SIMD3(pts[k].x, pts[k].y, z))
+                out.colors.append(c); out.colors.append(c)
+            }
+            if path.closed, let f = pts.first, let l = pts.last {
+                out.points.append(SIMD3(l.x, l.y, z)); out.points.append(SIMD3(f.x, f.y, z))
+                out.colors.append(c); out.colors.append(c)
+            }
+        }
+        return out
+    }
+
+    /// Liniensegmente (je zwei Punkte) mit optionalen Vertex-Farben
+    static func lineGeometry(points: [SIMD3<Float>], colors: [SIMD4<Float>]?, color: UIColor) -> SCNGeometry {
+        let posData = points.withUnsafeBufferPointer { Data(buffer: $0) }
+        let stride3 = MemoryLayout<SIMD3<Float>>.stride
+        let posSrc = SCNGeometrySource(data: posData, semantic: .vertex, vectorCount: points.count,
+                                       usesFloatComponents: true, componentsPerVector: 3,
+                                       bytesPerComponent: MemoryLayout<Float>.size,
+                                       dataOffset: 0, dataStride: stride3)
+        var sources = [posSrc]
+        if let colors, colors.count == points.count {
+            let colData = colors.withUnsafeBufferPointer { Data(buffer: $0) }
+            sources.append(SCNGeometrySource(data: colData, semantic: .color, vectorCount: colors.count,
+                                             usesFloatComponents: true, componentsPerVector: 4,
+                                             bytesPerComponent: MemoryLayout<Float>.size,
+                                             dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride))
+        }
+        let indices = (0..<UInt32(points.count)).map { $0 }
+        let element = SCNGeometryElement(indices: indices, primitiveType: .line)
+        let geo = SCNGeometry(sources: sources, elements: [element])
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = color
+        geo.materials = [m]
+        return geo
+    }
+
+    static func meshGeometry(_ mesh: MeshModel) -> SCNGeometry {
+        let n = mesh.triangleCount
+        let v = mesh.vertices
+        let nm = mesh.normals
+        let posData = Data(buffer: v) // bereits 3 Floats pro Ecke, dicht gepackt
+        var normals = [Float](repeating: 0, count: n * 9)
+        for t in 0..<n {
+            for k in 0..<3 {
+                normals[t * 9 + k * 3] = nm[t * 3]
+                normals[t * 9 + k * 3 + 1] = nm[t * 3 + 1]
+                normals[t * 9 + k * 3 + 2] = nm[t * 3 + 2]
+            }
+        }
+        let fs = MemoryLayout<Float>.size
+        let posSrc = SCNGeometrySource(data: posData, semantic: .vertex, vectorCount: n * 3,
+                                       usesFloatComponents: true, componentsPerVector: 3,
+                                       bytesPerComponent: fs, dataOffset: 0, dataStride: fs * 3)
+        let norData = normals.withUnsafeBufferPointer { Data(buffer: $0) }
+        let norSrc = SCNGeometrySource(data: norData, semantic: .normal, vectorCount: n * 3,
+                                       usesFloatComponents: true, componentsPerVector: 3,
+                                       bytesPerComponent: fs, dataOffset: 0, dataStride: fs * 3)
+        let indices = (0..<UInt32(n * 3)).map { $0 }
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        return SCNGeometry(sources: [posSrc, norSrc], elements: [element])
+    }
+
+    static func toFloat(_ m: simd_double4x4) -> simd_float4x4 {
+        simd_float4x4(columns: (SIMD4<Float>(m.columns.0), SIMD4<Float>(m.columns.1),
+                                SIMD4<Float>(m.columns.2), SIMD4<Float>(m.columns.3)))
+    }
+}

@@ -1,0 +1,458 @@
+import Foundation
+import Observation
+import SlicerKit
+import UniformTypeIdentifiers
+
+enum WorkMode: String, CaseIterable, Identifiable {
+    case prepare = "Vorbereiten"
+    case preview = "Vorschau"
+    var id: String { rawValue }
+}
+
+enum SliceState: Equatable {
+    case idle
+    case slicing(Double)
+    case failed(String)
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    var objects: [PlateObject] = []
+    var selectedID: UUID?
+    var mode: WorkMode = .prepare
+    var moveMode = false
+
+    var settings: SliceSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            saveSettings()
+            invalidateResult()
+        }
+    }
+
+    var sliceState: SliceState = .idle
+    private(set) var result: SliceResult?
+    private(set) var resultIsStale = false
+    var previewLayer = 0
+    var onlyCurrentLayer = false
+    var showModelsInPreview = false
+    var hiddenKinds: Set<PathKind> = []
+
+    var alertMessage: String?
+    /// Erhöhen, um die Kamera zurückzusetzen
+    var cameraResetToken = 0
+
+    // MARK: Drucker
+
+    /// Gespeicherte Drucker (Zugangscodes liegen im Schlüsselbund)
+    var printers: [BambuPrinterConfig] {
+        didSet {
+            guard printers != oldValue else { return }
+            if let d = try? JSONEncoder().encode(printers) { UserDefaults.standard.set(d, forKey: Self.printersKey) }
+        }
+    }
+    var selectedPrinterID: UUID? {
+        didSet {
+            guard selectedPrinterID != oldValue else { return }
+            UserDefaults.standard.set(selectedPrinterID?.uuidString, forKey: Self.selectedPrinterKey)
+            printerStatus = nil
+            printerMessage = nil
+            diagnosticLines = []
+            // Profil folgt dem Drucker
+            if let p = printer, p.model != settings.printerModel {
+                settings.selectPrinter(p.model)
+            }
+        }
+    }
+
+    /// Aktuell gewählter Drucker
+    var printer: BambuPrinterConfig? {
+        get { printers.first { $0.id == selectedPrinterID } ?? printers.first }
+        set {
+            guard let newValue, let i = printers.firstIndex(where: { $0.id == newValue.id }) else { return }
+            let modelChanged = printers[i].model != newValue.model
+            printers[i] = newValue
+            if modelChanged && newValue.id == selectedPrinterID && newValue.model != settings.printerModel {
+                settings.selectPrinter(newValue.model)
+            }
+        }
+    }
+
+    /// Zugangscode des gewählten Druckers
+    var accessCode: String {
+        get {
+            _ = accessCodeVersion
+            guard let id = printer?.id else { return "" }
+            return Keychain.load("access-code-\(id.uuidString)") ?? ""
+        }
+        set {
+            guard let id = printer?.id else { return }
+            Keychain.save(newValue, for: "access-code-\(id.uuidString)")
+            accessCodeVersion += 1
+        }
+    }
+    private var accessCodeVersion = 0
+
+    var printerReady: Bool { (printer?.isComplete ?? false) && !accessCode.isEmpty }
+
+    func addPrinter(model: String) {
+        let short = model.replacingOccurrences(of: "Bambu Lab ", with: "")
+        var name = short
+        var n = 2
+        while printers.contains(where: { $0.name == name }) { name = "\(short) \(n)"; n += 1 }
+        let p = BambuPrinterConfig(name: name, model: model)
+        printers.append(p)
+        selectedPrinterID = p.id
+    }
+
+    func deletePrinter(_ id: UUID) {
+        Keychain.save("", for: "access-code-\(id.uuidString)")
+        printers.removeAll { $0.id == id }
+        if selectedPrinterID == id { selectedPrinterID = printers.first?.id }
+    }
+
+    var printerStatus: PrinterStatus?
+    var printerBusy = false
+    var printerMessage: String?
+
+    func testPrinter() async {
+        guard let p = printer, printerReady else {
+            printerMessage = "Bitte Adresse, Seriennummer und Zugangscode eintragen."
+            return
+        }
+        printerBusy = true
+        printerMessage = nil
+        defer { printerBusy = false }
+        do {
+            printerStatus = try await BambuLANClient.status(config: p, accessCode: accessCode)
+            if printerStatus?.state.isEmpty ?? true {
+                printerMessage = "Verbunden, aber der Drucker hat keinen Status geschickt."
+            }
+        } catch {
+            printerStatus = nil
+            printerMessage = error.localizedDescription
+        }
+    }
+
+    var diagnosticLines: [BambuDiagnostics.Line] = []
+    var diagnosing = false
+
+    func runDiagnostics() async {
+        guard let p = printer, printerReady else {
+            printerMessage = "Bitte Adresse, Seriennummer und Zugangscode eintragen."
+            return
+        }
+        diagnosing = true
+        diagnosticLines = []
+        await BambuDiagnostics.run(config: p, accessCode: accessCode) { line in
+            Task { @MainActor in self.diagnosticLines.append(line) }
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        diagnosing = false
+    }
+
+    private static let printersKey = "BambuPrinters.v2"
+    private static let selectedPrinterKey = "BambuPrinter.selected"
+    private static let legacyPrinterKey = "BambuPrinter.v1"
+    private var job: SliceJob?
+    private static let settingsKey = "SliceSettings.v2"
+
+    init() {
+        var list: [BambuPrinterConfig] = []
+        if let d = UserDefaults.standard.data(forKey: Self.printersKey),
+           let p = try? JSONDecoder().decode([BambuPrinterConfig].self, from: d) {
+            list = p
+        } else if let d = UserDefaults.standard.data(forKey: Self.legacyPrinterKey),
+                  var p = try? JSONDecoder().decode(BambuPrinterConfig.self, from: d) {
+            // Übernahme der bisherigen X2D-Verbindung
+            p.name = "X2D"
+            p.model = "Bambu Lab X2D"
+            list = [p]
+            if let code = Keychain.load("access-code") {
+                Keychain.save(code, for: "access-code-\(p.id.uuidString)")
+            }
+        }
+        if list.isEmpty { list = [BambuPrinterConfig(name: "X2D", model: "Bambu Lab X2D")] }
+        printers = list
+        let sel = UserDefaults.standard.string(forKey: Self.selectedPrinterKey).flatMap(UUID.init(uuidString:))
+        selectedPrinterID = list.contains { $0.id == sel } ? sel : list.first?.id
+
+        let model = list.first { $0.id == (sel ?? list.first?.id) }?.model ?? "Bambu Lab X2D"
+        if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
+           let s = try? JSONDecoder().decode(SliceSettings.self, from: data),
+           BambuProfiles.shared.model(named: s.printerModel) != nil {
+            settings = s
+        } else {
+            settings = SliceSettings.standard(printer: model)
+        }
+        if let p = printers.first(where: { $0.id == selectedPrinterID }), p.model != settings.printerModel {
+            settings.selectPrinter(p.model)
+        }
+        if let d = UserDefaults.standard.data(forKey: Self.settingsKey), !d.isEmpty {} else { saveSettings() }
+    }
+
+    var selected: PlateObject? { objects.first { $0.id == selectedID } }
+
+    var bedCenter: SIMD2<Double> {
+        SIMD2(settings.bedOriginX + settings.bedSizeX / 2, settings.bedOriginY + settings.bedSizeY / 2)
+    }
+
+    var isSlicing: Bool {
+        if case .slicing = sliceState { return true }
+        return false
+    }
+
+    // MARK: Objekte
+
+    /// Dateien aus dem Datei-Dialog oder per Drag & Drop (STL und 3MF)
+    func importFiles(_ urls: [URL]) async {
+        var items: [(name: String, data: Data)] = []
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                items.append((url.lastPathComponent, try Data(contentsOf: url)))
+            } catch {
+                alertMessage = "\(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        await importFileData(items)
+    }
+
+    /// Sortiert nach Dateityp: STL direkt, 3MF über die Auswahl
+    func importFileData(_ files: [(name: String, data: Data)]) async {
+        var stl: [(name: String, data: Data)] = []
+        for f in files {
+            let ext = (f.name as NSString).pathExtension.lowercased()
+            let base = (f.name as NSString).deletingPathExtension
+            if ext == "3mf" {
+                await open3MF(name: base, data: f.data)
+            } else {
+                stl.append((base, f.data))
+            }
+        }
+        if !stl.isEmpty { await importData(stl) }
+    }
+
+    // MARK: 3MF
+
+    /// Wartende 3MF-Auswahl (zeigt das Auswahlblatt)
+    var pending3MF: Pending3MF?
+
+    private func open3MF(name: String, data: Data) async {
+        do {
+            let file = try await Task.detached(priority: .userInitiated) {
+                try ThreeMFFile(data: data)
+            }.value
+            if file.entries.count == 1 {
+                await add3MFObjects(file: file, indices: [0], fileName: name)
+            } else {
+                // Standard: Objekte der ersten Platte
+                let first = file.plates.first ?? 0
+                let pre = Set(file.entries.filter { $0.plate == first }.map(\.id))
+                pending3MF = Pending3MF(file: file, fileName: name, selection: pre)
+            }
+        } catch {
+            alertMessage = "\(name).3mf: \(error.localizedDescription)"
+        }
+    }
+
+    func confirm3MF() async {
+        guard let p = pending3MF else { return }
+        pending3MF = nil
+        await add3MFObjects(file: p.file, indices: p.selection.sorted(), fileName: p.fileName)
+    }
+
+    private func add3MFObjects(file: ThreeMFFile, indices: [Int], fileName: String) async {
+        for i in indices {
+            do {
+                let mesh = try await Task.detached(priority: .userInitiated) {
+                    try file.mesh(at: i)
+                }.value
+                let entry = file.entries[i]
+                let name = file.entries.count == 1 ? fileName : entry.name
+                let obj = PlateObject(name: name, mesh: mesh,
+                                      position: bedCenter)
+                objects.append(obj)
+                selectedID = obj.id
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+        }
+        if objects.count > 1 { arrange() }
+        mode = .prepare
+        invalidateResult()
+    }
+
+    /// Bereits gelesene STL-Daten auf die Platte legen
+    func importData(_ items: [(name: String, data: Data)]) async {
+        for item in items {
+            do {
+                let data = item.data
+                let mesh = try await Task.detached(priority: .userInitiated) {
+                    try MeshModel(stlData: data)
+                }.value
+                let obj = PlateObject(name: item.name, mesh: mesh,
+                                      position: bedCenter)
+                objects.append(obj)
+                selectedID = obj.id
+            } catch {
+                alertMessage = "\(item.name): \(error.localizedDescription)"
+            }
+        }
+        if objects.count > 1 { arrange() }
+        mode = .prepare
+        invalidateResult()
+    }
+
+    /// In der App mitgelieferte Testmodelle (Ordner Testmodelle)
+    var sampleModels: [URL] {
+        (Bundle.main.urls(forResourcesWithExtension: "stl", subdirectory: nil) ?? [])
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func duplicateSelected() {
+        guard let s = selected else { return }
+        let c = s.copy()
+        objects.append(c)
+        selectedID = c.id
+        arrange()
+        invalidateResult()
+    }
+
+    func deleteSelected() {
+        guard let id = selectedID else { return }
+        objects.removeAll { $0.id == id }
+        selectedID = objects.last?.id
+        invalidateResult()
+    }
+
+    func deleteAll() {
+        objects.removeAll()
+        selectedID = nil
+        invalidateResult()
+    }
+
+    /// Einfache Reihen-Packung auf dem Bett, mittig ausgerichtet.
+    func arrange() {
+        guard !objects.isEmpty else { return }
+        let gap = 6.0
+        let bedX = settings.bedSizeX, bedY = settings.bedSizeY
+        let sorted = objects.sorted { $0.size.y > $1.size.y }
+        var rows: [[PlateObject]] = [[]]
+        var rowWidth = 0.0
+        for o in sorted {
+            if rowWidth + o.size.x > bedX && !rows[rows.count - 1].isEmpty {
+                rows.append([])
+                rowWidth = 0
+            }
+            rows[rows.count - 1].append(o)
+            rowWidth += o.size.x + gap
+        }
+        let rowHeights = rows.map { $0.map(\.size.y).max() ?? 0 }
+        let total = rowHeights.reduce(0, +) + gap * Double(max(0, rows.count - 1))
+        var y = (bedY + total) / 2 // von hinten nach vorne
+        for (ri, row) in rows.enumerated() {
+            let width = row.map(\.size.x).reduce(0, +) + gap * Double(max(0, row.count - 1))
+            var x = (bedX - width) / 2
+            for o in row {
+                o.position = SIMD2(x + o.size.x / 2, y - rowHeights[ri] / 2)
+                x += o.size.x + gap
+            }
+            y -= rowHeights[ri] + gap
+        }
+        invalidateResult()
+    }
+
+    func objectChanged() { invalidateResult() }
+
+    var allObjectsFit: Bool {
+        objects.allSatisfy { $0.fits(bedX: settings.bedSizeX, bedY: settings.bedSizeY, maxZ: settings.maxHeight) }
+    }
+
+    // MARK: Slicen
+
+    func invalidateResult() {
+        if result != nil { resultIsStale = true }
+    }
+
+    func slice() {
+        guard !objects.isEmpty, !isSlicing else { return }
+        let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform) }
+        let settings = self.settings
+        let job = SliceJob()
+        self.job = job
+        sliceState = .slicing(0)
+
+        // Fortschritt abfragen
+        Task { [weak self] in
+            while let self, self.job === job, self.isSlicing {
+                self.sliceState = .slicing(job.progress)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+
+        Task { [weak self] in
+            do {
+                let r = try await job.run(objects: objs, settings: settings)
+                guard let self, self.job === job else { return }
+                self.result = r
+                self.resultIsStale = false
+                self.previewLayer = max(0, r.layerCount - 1)
+                self.sliceState = .idle
+                self.mode = .preview
+            } catch SlicerError.cancelled {
+                self?.sliceState = .idle
+            } catch {
+                self?.sliceState = .failed(error.localizedDescription)
+                self?.alertMessage = error.localizedDescription
+            }
+            if self?.job === job { self?.job = nil }
+        }
+    }
+
+    func cancelSlicing() {
+        job?.cancel()
+    }
+
+    // MARK: Export
+
+    var exportName: String {
+        let base = objects.count == 1 ? objects[0].name : "Druckplatte"
+        return "\(base)_\(settings.filamentType.replacingOccurrences(of: "/", with: "-"))"
+    }
+
+    // MARK: Speicherung
+
+    private func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+    }
+
+    func resetSettings() {
+        settings = SliceSettings.standard(printer: settings.printerModel, nozzle: settings.nozzle)
+    }
+
+    /// Prüft die G-Code-Vorlagen vor dem Slicen (Fehler erscheinen sonst erst im Kern)
+    var templateProblem: String? { settings.validateGcodeTemplates() }
+}
+
+extension UTType {
+    static let stlModel = UTType("public.standard-tesselated-geometry-format")
+        ?? UTType(filenameExtension: "stl")
+        ?? .data
+    static let threeMF = UTType("com.microsoft.3mf")
+        ?? UTType(filenameExtension: "3mf")
+        ?? .data
+    static let gcodeFile = UTType(filenameExtension: "gcode", conformingTo: .plainText) ?? .plainText
+}
+
+/// Auswahl, welche Objekte eines 3MF-Projekts übernommen werden
+struct Pending3MF: Identifiable {
+    let id = UUID()
+    let file: ThreeMFFile
+    let fileName: String
+    var selection: Set<Int>
+}

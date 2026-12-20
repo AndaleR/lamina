@@ -1,0 +1,208 @@
+// Schichtwerk – Slice-Kern (C-Schnittstelle)
+// Reines C, damit Swift das Modul direkt importieren kann (ohne C++-Interop).
+// Einheiten: Millimeter, Grad, °C, mm/s, mm³/s. Bett-Ursprung vorne links, Z nach oben.
+
+#ifndef SLICER_ENGINE_H
+#define SLICER_ENGINE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sl_mesh sl_mesh;
+typedef struct sl_slicer sl_slicer;
+
+enum {
+    SL_PATH_OUTER_WALL = 0,
+    SL_PATH_INNER_WALL = 1,
+    SL_PATH_SOLID_INFILL = 2,
+    SL_PATH_SPARSE_INFILL = 3,
+    SL_PATH_SUPPORT = 4,
+    SL_PATH_SUPPORT_INTERFACE = 5,
+    SL_PATH_SKIRT_BRIM = 6,
+    SL_PATH_TYPE_COUNT = 7
+};
+
+enum {
+    SL_INFILL_GRID = 0,
+    SL_INFILL_LINES = 1,
+    SL_INFILL_TRIANGLES = 2
+};
+
+enum {
+    SL_RUN_OK = 0,
+    SL_RUN_CANCELLED = 1,
+    SL_RUN_ERROR = -1
+};
+
+typedef struct sl_settings {
+    // Drucker
+    double bed_size_x, bed_size_y, max_height;
+    double nozzle_diameter, filament_diameter, filament_density; // g/cm³
+
+    // Qualität
+    double layer_height, first_layer_height;
+    double line_width, first_layer_line_width;
+    int wall_count, top_layers, bottom_layers;
+
+    // Infill
+    double infill_density;      // 0…1
+    int infill_pattern;         // SL_INFILL_*
+
+    // Stützen
+    int support_enabled;
+    int support_buildplate_only;
+    double support_threshold_angle; // Grad zur Horizontalen; flacher braucht Stütze
+    double support_xy_distance;
+    int support_z_gap_layers;
+    double support_density;     // 0…1
+    int support_interface_layers;
+
+    // Haftung
+    double brim_width;
+    int skirt_loops;
+    double skirt_distance;
+
+    // Temperaturen
+    double nozzle_temp, first_layer_nozzle_temp;
+    double bed_temp, first_layer_bed_temp;
+
+    // Kühlung
+    int fan_start_layer;        // 0-basiert
+    double fan_speed;           // 0…1 (Maximum)
+    double fan_min_speed;       // 0…1 (bei langen Schichten)
+    double fan_cooling_layer_time; // s: darunter wird der Lüfter von min bis max hochgefahren
+    double min_layer_time;      // s: darunter wird langsamer gedruckt
+    double min_print_speed;     // mm/s
+
+    // Geschwindigkeiten
+    double speed_outer_wall, speed_inner_wall;
+    double speed_sparse_infill, speed_solid_infill;
+    double speed_support, speed_first_layer, speed_travel;
+    double max_volumetric_speed;
+
+    // Retraction
+    double retract_length, retract_speed, retract_min_travel, z_hop;
+    double wipe_distance;       // mm: beim Rückzug über die letzte Linie zurückfahren (0 = aus)
+
+    double flow_ratio;
+
+    // Kennungen für Bambu-Drucker (leer lassen für generische Drucker)
+    char filament_type[16];        // z. B. "PLA"
+    char printer_model[48];        // z. B. "Bambu Lab X2D"
+    char printer_settings_id[64];  // z. B. "Bambu Lab X2D 0.4 nozzle"
+} sl_settings;
+
+typedef struct sl_path_info {
+    uint32_t first_point;   // Index in das Punkt-Array der Schicht
+    uint32_t point_count;
+    int32_t type;           // SL_PATH_*
+    int32_t closed;
+} sl_path_info;
+
+void sl_settings_default(sl_settings* settings);
+
+// ---------- Meshes ----------
+sl_mesh* sl_mesh_load_stl(const uint8_t* data, size_t length, char* error, size_t error_capacity);
+void sl_mesh_destroy(sl_mesh* mesh);
+size_t sl_mesh_triangle_count(const sl_mesh* mesh);
+const float* sl_mesh_vertices(const sl_mesh* mesh); // 9 floats pro Dreieck
+const float* sl_mesh_normals(const sl_mesh* mesh);  // 3 floats pro Dreieck
+void sl_mesh_bounds(const sl_mesh* mesh, float out_min[3], float out_max[3]);
+// Bounding-Box nach Transformation (4x4, spaltenweise wie simd/SceneKit)
+void sl_mesh_transformed_bounds(const sl_mesh* mesh, const double transform[16], double out_min[3], double out_max[3]);
+
+// ---------- 3MF ----------
+// Liest ein 3MF (auch Bambu-Studio-Projekte). Jedes Bauteil der Build-Liste wird ein Objekt.
+typedef struct sl_3mf sl_3mf;
+sl_3mf* sl_3mf_load(const uint8_t* data, size_t length, char* error, size_t error_capacity);
+void sl_3mf_destroy(sl_3mf* file);
+int sl_3mf_object_count(const sl_3mf* file);
+const char* sl_3mf_object_name(const sl_3mf* file, int index);
+int sl_3mf_object_plate(const sl_3mf* file, int index);   // 0 = unbekannt
+size_t sl_3mf_object_triangle_count(const sl_3mf* file, int index);
+sl_mesh* sl_3mf_create_mesh(const sl_3mf* file, int index); // mit sl_mesh_destroy freigeben
+
+// ---------- ZIP ----------
+// Liest alle Einträge mit der Endung suffix (z. B. ".json"). *out mit sl_free freigeben.
+// Format: name<0x1F>inhalt, Einträge getrennt durch 0x1E.
+int sl_zip_extract(const uint8_t* data, size_t length, const char* suffix,
+                   char** out, size_t* out_length, char* error, size_t error_capacity);
+
+// ---------- Slicer ----------
+sl_slicer* sl_slicer_create(void);
+void sl_slicer_destroy(sl_slicer* slicer);
+void sl_slicer_clear_objects(sl_slicer* slicer);
+// Kopiert das Mesh mit angewandter Transformation; das Mesh darf danach freigegeben werden.
+void sl_slicer_add_object(sl_slicer* slicer, const sl_mesh* mesh, const double transform[16]);
+
+// G-Code-Vorlagen des Druckers (Bambu-Studio-Syntax). Alle Felder dürfen NULL sein.
+// vars: eine Variable pro Zeile: name<TAB>wert1<0x1F>wert2…
+typedef struct sl_gcode_context {
+    const char* vars;
+    const char* layer_change_gcode;
+    const char* time_lapse_gcode;
+    const char* filament_start_gcode;
+    const char* filament_end_gcode;
+    const char* machine_limits_gcode;  // fertige Zeilen (M201/M203/M204/M205)
+    int spaghetti_detector;            // M981 ein/aus
+} sl_gcode_context;
+void sl_slicer_set_gcode_context(sl_slicer* slicer, const sl_gcode_context* context);
+
+// Blockiert bis fertig. Aus einem Hintergrund-Thread aufrufen.
+// start_gcode/end_gcode: Vorlagen in Bambu-Studio-Syntax ({if …}, [var], {ausdruck}).
+int sl_slicer_run(sl_slicer* slicer, const sl_settings* settings,
+                  const char* start_gcode, const char* end_gcode);
+float sl_slicer_progress(const sl_slicer* slicer); // thread-sicher
+void sl_slicer_cancel(sl_slicer* slicer);          // thread-sicher
+const char* sl_slicer_error(const sl_slicer* slicer);
+const char* sl_slicer_warnings(const sl_slicer* slicer);
+
+// ---------- Ergebnis ----------
+int sl_result_layer_count(const sl_slicer* slicer);
+double sl_result_layer_z(const sl_slicer* slicer, int layer);
+const sl_path_info* sl_result_layer_paths(const sl_slicer* slicer, int layer, size_t* count);
+const float* sl_result_layer_points(const sl_slicer* slicer, int layer, size_t* point_count); // x,y-Paare
+const char* sl_result_gcode(const sl_slicer* slicer, size_t* length);
+double sl_result_print_time(const sl_slicer* slicer);   // Sekunden (Schätzung)
+double sl_result_filament_mm(const sl_slicer* slicer);
+double sl_result_filament_g(const sl_slicer* slicer);
+
+// ---------- Vorlagen ----------
+// Wertet eine Vorlage aus. Gibt 0 zurück und *out (mit sl_free freigeben) oder -1 und error.
+int sl_template_expand(const char* tpl, const char* vars, char** out, char* error, size_t error_capacity);
+
+// ---------- .gcode.3mf (Druckauftrag im Bambu-Format) ----------
+typedef struct sl_package_info {
+    double print_time_s;
+    double filament_g;
+    double filament_m;
+    double nozzle_diameter;
+    int support_used;
+    const char* filament_type;   // z. B. "PLA"
+    const char* filament_color;  // z. B. "#FFFFFF"
+    // Bambu-spezifisch (NULL erlaubt)
+    const char* printer_model_id;       // X2D: "N6"
+    const char* filament_tray_id;       // z. B. "GFL99" (Generic PLA)
+    const char* project_settings_json;  // Inhalt von Metadata/project_settings.config
+    double first_layer_time_s;
+    double bbox_min_x, bbox_min_y, bbox_max_x, bbox_max_y;
+    int layer_count;
+    int dual_nozzle;                    // X2D: 1 (Direktantrieb + Bowden)
+    const char* bed_type;               // plate_1.json: textured_plate, hot_plate, cool_plate …
+    const char* object_name;
+} sl_package_info;
+
+// Verpackt G-Code als .gcode.3mf. *out mit sl_free freigeben. md5_hex: MD5 des G-Codes (Großbuchstaben).
+int sl_package_gcode3mf(const char* gcode, size_t gcode_length, const sl_package_info* info,
+                        uint8_t** out, size_t* out_length, char md5_hex[33]);
+void sl_free(void* pointer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,548 @@
+// Schichtwerk – 3MF-Import (ZIP + XML), inkl. Bambu-Studio-Projekte mit Unterdateien und mehreren Platten
+#include "engine.hpp"
+
+#include <zlib.h>
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string_view>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+// ------------------------------------------------------------------ ZIP
+
+struct ZipEntry {
+    std::string name;
+    uint16_t method = 0;
+    uint32_t compSize = 0, size = 0, localOffset = 0;
+};
+
+uint16_t rd16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+uint32_t rd32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+class Zip {
+public:
+    Zip(const uint8_t* d, size_t n) : d_(d), n_(n) {}
+
+    bool open(std::string& err) {
+        if (n_ < 22) { err = "Datei ist kein gültiges 3MF (zu klein)."; return false; }
+        // End of Central Directory suchen (max. 64 KB Kommentar)
+        size_t eocd = std::string::npos;
+        const size_t lo = n_ > 22 + 65535 ? n_ - 22 - 65535 : 0;
+        for (size_t i = n_ - 22 + 1; i-- > lo;) {
+            if (rd32(d_ + i) == 0x06054b50) { eocd = i; break; }
+        }
+        if (eocd == std::string::npos) { err = "Datei ist kein ZIP-Archiv – also kein 3MF."; return false; }
+        const uint16_t count = rd16(d_ + eocd + 10);
+        const uint32_t cdOffset = rd32(d_ + eocd + 16);
+        if (cdOffset == 0xFFFFFFFF) { err = "ZIP64-Archive werden nicht unterstützt."; return false; }
+        size_t p = cdOffset;
+        for (uint16_t i = 0; i < count; ++i) {
+            if (p + 46 > n_ || rd32(d_ + p) != 0x02014b50) { err = "Beschädigtes ZIP-Verzeichnis."; return false; }
+            ZipEntry e;
+            e.method = rd16(d_ + p + 10);
+            e.compSize = rd32(d_ + p + 20);
+            e.size = rd32(d_ + p + 24);
+            const uint16_t nl = rd16(d_ + p + 28), xl = rd16(d_ + p + 30), cl = rd16(d_ + p + 32);
+            e.localOffset = rd32(d_ + p + 42);
+            if (p + 46 + nl > n_) { err = "Beschädigtes ZIP-Verzeichnis."; return false; }
+            e.name.assign(reinterpret_cast<const char*>(d_ + p + 46), nl);
+            entries_[normalize(e.name)] = e;
+            p += 46 + nl + xl + cl;
+        }
+        return true;
+    }
+
+    static std::string normalize(std::string s) {
+        for (auto& c : s) if (c == '\\') c = '/';
+        if (!s.empty() && s[0] == '/') s.erase(0, 1);
+        std::string lower = s;
+        for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return lower;
+    }
+
+    bool has(const std::string& name) const { return entries_.count(normalize(name)) > 0; }
+
+    std::vector<std::string> names() const {
+        std::vector<std::string> v;
+        for (const auto& kv : entries_) v.push_back(kv.second.name);
+        return v;
+    }
+
+    bool read(const std::string& name, std::string& out, std::string& err) const {
+        auto it = entries_.find(normalize(name));
+        if (it == entries_.end()) { err = "Datei im 3MF fehlt: " + name; return false; }
+        const ZipEntry& e = it->second;
+        const size_t lp = e.localOffset;
+        if (lp + 30 > n_ || rd32(d_ + lp) != 0x04034b50) { err = "Beschädigter ZIP-Eintrag."; return false; }
+        const size_t start = lp + 30 + rd16(d_ + lp + 26) + rd16(d_ + lp + 28);
+        if (start + e.compSize > n_) { err = "Beschädigter ZIP-Eintrag."; return false; }
+        if (e.method == 0) {
+            out.assign(reinterpret_cast<const char*>(d_ + start), e.compSize);
+            return true;
+        }
+        if (e.method != 8) { err = "Nicht unterstützte ZIP-Kompression."; return false; }
+        out.resize(e.size);
+        z_stream zs;
+        std::memset(&zs, 0, sizeof zs);
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) { err = "Entpacken fehlgeschlagen."; return false; }
+        zs.next_in = const_cast<Bytef*>(d_ + start);
+        zs.avail_in = e.compSize;
+        zs.next_out = reinterpret_cast<Bytef*>(&out[0]);
+        zs.avail_out = e.size;
+        const int r = inflate(&zs, Z_FINISH);
+        inflateEnd(&zs);
+        if (r != Z_STREAM_END) { err = "Entpacken fehlgeschlagen (" + name + ")."; return false; }
+        out.resize(zs.total_out);
+        return true;
+    }
+
+private:
+    const uint8_t* d_;
+    size_t n_;
+    std::unordered_map<std::string, ZipEntry> entries_;
+};
+
+// ------------------------------------------------------------------ Mini-XML
+
+struct Tag {
+    std::string_view name;   // ohne Namespace-Präfix
+    std::vector<std::pair<std::string_view, std::string_view>> attrs;
+    bool closing = false;    // </name>
+    bool selfClosing = false;
+
+    std::string_view attr(std::string_view key) const {
+        for (const auto& a : attrs) {
+            std::string_view k = a.first;
+            const size_t colon = k.find(':');
+            if (k == key || (colon != std::string_view::npos && k.substr(colon + 1) == key)) return a.second;
+        }
+        return {};
+    }
+};
+
+std::string_view localName(std::string_view n) {
+    const size_t c = n.find(':');
+    return c == std::string_view::npos ? n : n.substr(c + 1);
+}
+
+// Liefert das nächste Element-Tag ab pos; false am Ende
+bool nextTag(std::string_view s, size_t& pos, Tag& t) {
+    while (true) {
+        const size_t lt = s.find('<', pos);
+        if (lt == std::string_view::npos) return false;
+        if (s.compare(lt, 4, "<!--") == 0) {
+            const size_t e = s.find("-->", lt);
+            pos = e == std::string_view::npos ? s.size() : e + 3;
+            continue;
+        }
+        if (lt + 1 < s.size() && (s[lt + 1] == '?' || s[lt + 1] == '!')) {
+            const size_t e = s.find('>', lt);
+            pos = e == std::string_view::npos ? s.size() : e + 1;
+            continue;
+        }
+        size_t p = lt + 1;
+        t.attrs.clear();
+        t.closing = false;
+        t.selfClosing = false;
+        if (p < s.size() && s[p] == '/') { t.closing = true; ++p; }
+        const size_t ns = p;
+        while (p < s.size() && !std::isspace(static_cast<unsigned char>(s[p])) && s[p] != '>' && s[p] != '/') ++p;
+        t.name = localName(s.substr(ns, p - ns));
+        while (p < s.size()) {
+            while (p < s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            if (p >= s.size()) break;
+            if (s[p] == '>') { ++p; break; }
+            if (s[p] == '/') { t.selfClosing = true; ++p; continue; }
+            const size_t ks = p;
+            while (p < s.size() && s[p] != '=' && s[p] != '>' && !std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            std::string_view key = s.substr(ks, p - ks);
+            while (p < s.size() && s[p] != '"' && s[p] != '\'' && s[p] != '>') ++p;
+            if (p >= s.size() || s[p] == '>') continue;
+            const char q = s[p++];
+            const size_t vs = p;
+            while (p < s.size() && s[p] != q) ++p;
+            t.attrs.emplace_back(key, s.substr(vs, p - vs));
+            if (p < s.size()) ++p;
+        }
+        pos = p;
+        return true;
+    }
+}
+
+double num(std::string_view v) {
+    if (v.empty()) return 0;
+    std::string tmp(v);
+    return std::strtod(tmp.c_str(), nullptr);
+}
+
+long inum(std::string_view v) {
+    if (v.empty()) return -1;
+    std::string tmp(v);
+    return std::strtol(tmp.c_str(), nullptr, 10);
+}
+
+std::string unescape(std::string_view v) {
+    std::string s(v);
+    const std::pair<const char*, const char*> rep[] = {
+        {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
+    for (const auto& r : rep) {
+        size_t p = 0;
+        while ((p = s.find(r.first, p)) != std::string::npos) { s.replace(p, std::strlen(r.first), r.second); p += 1; }
+    }
+    return s;
+}
+
+// 3MF-Matrix (Zeilenvektor-Konvention): p' = p · M, M als 4x3
+struct Affine {
+    double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    static Affine parse(std::string_view v) {
+        Affine a;
+        if (v.empty()) return a;
+        std::string tmp(v);
+        const char* c = tmp.c_str();
+        char* end = nullptr;
+        for (int i = 0; i < 12; ++i) {
+            a.m[i] = std::strtod(c, &end);
+            if (end == c) return Affine();
+            c = end;
+        }
+        return a;
+    }
+    // erst this, dann o
+    Affine then(const Affine& o) const {
+        Affine r;
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 3; ++col) {
+                double v = 0;
+                for (int k = 0; k < 3; ++k) v += (row < 3 ? m[row * 3 + k] : m[9 + k]) * o.m[k * 3 + col];
+                if (row == 3) v += o.m[9 + col];
+                r.m[row * 3 + col] = v;
+            }
+        return r;
+    }
+    void apply(double x, double y, double z, float out[3]) const {
+        out[0] = static_cast<float>(x * m[0] + y * m[3] + z * m[6] + m[9]);
+        out[1] = static_cast<float>(x * m[1] + y * m[4] + z * m[7] + m[10]);
+        out[2] = static_cast<float>(x * m[2] + y * m[5] + z * m[8] + m[11]);
+    }
+};
+
+struct Component {
+    std::string path;
+    long objectId = -1;
+    Affine transform;
+};
+
+struct Object3mf {
+    std::vector<double> v;
+    std::vector<uint32_t> tri;
+    std::vector<Component> comps;
+    bool hasMesh = false;
+};
+
+struct BuildItem {
+    long objectId = -1;
+    Affine transform;
+};
+
+struct ModelFile {
+    std::map<long, Object3mf> objects;
+    std::vector<BuildItem> build;
+    double unit = 1.0;
+};
+
+double unitScale(std::string_view u) {
+    if (u == "micron") return 0.001;
+    if (u == "centimeter") return 10.0;
+    if (u == "inch") return 25.4;
+    if (u == "foot") return 304.8;
+    if (u == "meter") return 1000.0;
+    return 1.0;
+}
+
+ModelFile parseModel(const std::string& xml) {
+    ModelFile mf;
+    std::string_view s(xml);
+    size_t pos = 0;
+    Tag t;
+    Object3mf* cur = nullptr;
+    bool inBuild = false;
+    while (nextTag(s, pos, t)) {
+        const auto& n = t.name;
+        if (t.closing) {
+            if (n == "object") cur = nullptr;
+            else if (n == "build") inBuild = false;
+            continue;
+        }
+        if (n == "vertex" && cur) {
+            cur->v.push_back(num(t.attr("x")));
+            cur->v.push_back(num(t.attr("y")));
+            cur->v.push_back(num(t.attr("z")));
+        } else if (n == "triangle" && cur) {
+            const long a = inum(t.attr("v1")), b = inum(t.attr("v2")), c = inum(t.attr("v3"));
+            if (a >= 0 && b >= 0 && c >= 0) {
+                cur->tri.push_back(static_cast<uint32_t>(a));
+                cur->tri.push_back(static_cast<uint32_t>(b));
+                cur->tri.push_back(static_cast<uint32_t>(c));
+            }
+        } else if (n == "object") {
+            cur = &mf.objects[inum(t.attr("id"))];
+            if (t.selfClosing) cur = nullptr;
+        } else if (n == "mesh" && cur) {
+            cur->hasMesh = true;
+        } else if (n == "component" && cur) {
+            Component c;
+            c.path = std::string(t.attr("path"));
+            c.objectId = inum(t.attr("objectid"));
+            c.transform = Affine::parse(t.attr("transform"));
+            cur->comps.push_back(c);
+        } else if (n == "build") {
+            inBuild = !t.selfClosing;
+        } else if (n == "item" && inBuild) {
+            BuildItem bi;
+            bi.objectId = inum(t.attr("objectid"));
+            bi.transform = Affine::parse(t.attr("transform"));
+            mf.build.push_back(bi);
+        } else if (n == "model") {
+            mf.unit = unitScale(t.attr("unit"));
+        }
+    }
+    return mf;
+}
+
+} // namespace
+
+struct sl_3mf {
+    struct Item {
+        std::string name;
+        int plate = 0;
+        std::vector<float> tris;
+    };
+    std::vector<Item> items;
+};
+
+namespace {
+
+struct Loader {
+    const Zip& zip;
+    std::string rootPath;
+    std::map<std::string, ModelFile> files;
+    std::map<long, std::string> partSubtype; // Bambu: Teil-ID → normal_part / modifier_part …
+    std::string err;
+
+    ModelFile* file(const std::string& path) {
+        const std::string key = Zip::normalize(path);
+        auto it = files.find(key);
+        if (it != files.end()) return &it->second;
+        std::string xml;
+        if (!zip.read(path, xml, err)) return nullptr;
+        return &(files[key] = parseModel(xml));
+    }
+
+    // Dreiecke eines Objekts (rekursiv über Komponenten) einsammeln
+    bool collect(const std::string& path, long id, const Affine& tr, std::vector<float>& out, int depth) {
+        if (depth > 16) { err = "3MF-Komponenten sind zu tief verschachtelt."; return false; }
+        ModelFile* mf = file(path);
+        if (!mf) return false;
+        auto it = mf->objects.find(id);
+        if (it == mf->objects.end()) return true; // fehlendes Objekt überspringen
+        const Object3mf& o = it->second;
+        const Affine& t = tr;
+        const size_t nv = o.v.size() / 3;
+        for (size_t k = 0; k + 2 < o.tri.size(); k += 3) {
+            if (o.tri[k] >= nv || o.tri[k + 1] >= nv || o.tri[k + 2] >= nv) continue;
+            for (int j = 0; j < 3; ++j) {
+                const double* p = &o.v[o.tri[k + j] * 3];
+                float q[3];
+                t.apply(p[0], p[1], p[2], q);
+                out.insert(out.end(), q, q + 3);
+            }
+        }
+        for (const auto& c : o.comps) {
+            auto st = partSubtype.find(c.objectId);
+            if (st != partSubtype.end() && st->second != "normal_part") continue; // Modifier etc.
+            const std::string cp = c.path.empty() ? path : c.path;
+            if (!collect(cp, c.objectId, c.transform.then(tr), out, depth + 1)) return false;
+        }
+        return true;
+    }
+};
+
+// Bambu-Metadaten: Objektnamen, Teiltypen und Platten-Zuordnung
+void readBambuConfig(const Zip& zip, std::map<long, std::string>& names, std::map<long, int>& plates,
+                     std::map<long, std::string>& subtypes) {
+    std::string xml, err;
+    if (!zip.has("Metadata/model_settings.config") || !zip.read("Metadata/model_settings.config", xml, err)) return;
+    std::string_view s(xml);
+    size_t pos = 0;
+    Tag t;
+    long obj = -1, part = -1;
+    bool inPlate = false, inInstance = false;
+    int plateId = 0;
+    while (nextTag(s, pos, t)) {
+        if (t.closing) {
+            if (t.name == "object") obj = -1;
+            else if (t.name == "part") part = -1;
+            else if (t.name == "plate") inPlate = false;
+            else if (t.name == "model_instance") inInstance = false;
+            continue;
+        }
+        if (t.name == "object") { obj = inum(t.attr("id")); if (t.selfClosing) obj = -1; }
+        else if (t.name == "part") {
+            part = inum(t.attr("id"));
+            std::string_view st = t.attr("subtype");
+            if (part >= 0 && !st.empty()) subtypes[part] = std::string(st);
+            if (t.selfClosing) part = -1;
+        }
+        else if (t.name == "plate") { inPlate = true; plateId = 0; }
+        else if (t.name == "model_instance") inInstance = true;
+        else if (t.name == "metadata") {
+            const std::string_view key = t.attr("key");
+            const std::string_view val = t.attr("value");
+            if (inPlate && !inInstance && key == "plater_id") plateId = static_cast<int>(inum(val));
+            else if (inPlate && inInstance && key == "object_id") plates[inum(val)] = plateId;
+            else if (!inPlate && obj >= 0 && part < 0 && key == "name") names[obj] = unescape(val);
+        }
+    }
+}
+
+std::string findRootModel(const Zip& zip) {
+    std::string rels, err;
+    if (zip.has("_rels/.rels") && zip.read("_rels/.rels", rels, err)) {
+        std::string_view s(rels);
+        size_t pos = 0;
+        Tag t;
+        while (nextTag(s, pos, t)) {
+            if (t.name == "Relationship" && t.attr("Type").find("3dmodel") != std::string_view::npos) {
+                std::string target(t.attr("Target"));
+                if (zip.has(target)) return target;
+            }
+        }
+    }
+    if (zip.has("3D/3dmodel.model")) return "3D/3dmodel.model";
+    for (const auto& n : zip.names())
+        if (n.size() > 6 && n.compare(n.size() - 6, 6, ".model") == 0) return n;
+    return {};
+}
+
+} // namespace
+
+extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, size_t cap) {
+    auto setErr = [&](const std::string& m) {
+        if (error && cap > 0) { std::strncpy(error, m.c_str(), cap - 1); error[cap - 1] = 0; }
+    };
+    try {
+        Zip zip(data, len);
+        std::string err;
+        if (!zip.open(err)) { setErr(err); return nullptr; }
+        const std::string root = findRootModel(zip);
+        if (root.empty()) { setErr("Im 3MF wurde kein 3D-Modell gefunden."); return nullptr; }
+
+        std::map<long, std::string> names;
+        std::map<long, int> plates;
+        Loader ld{zip, root, {}, {}, {}};
+        readBambuConfig(zip, names, plates, ld.partSubtype);
+
+        ModelFile* mf = ld.file(root);
+        if (!mf) { setErr(ld.err); return nullptr; }
+        std::vector<BuildItem> build = mf->build;
+        if (build.empty()) // ohne <build>: alle Objekte ohne Eltern nehmen
+            for (const auto& kv : mf->objects) build.push_back({kv.first, Affine()});
+
+        // Einheit (z. B. Zoll) zuletzt auf das Gesamtergebnis anwenden
+        Affine unitT;
+        unitT.m[0] = unitT.m[4] = unitT.m[8] = mf->unit;
+
+        auto result = std::make_unique<sl_3mf>();
+        int counter = 0;
+        for (const auto& bi : build) {
+            sl_3mf::Item item;
+            if (!ld.collect(root, bi.objectId, bi.transform.then(unitT), item.tris, 0)) { setErr(ld.err); return nullptr; }
+            if (item.tris.empty()) continue;
+            ++counter;
+            auto n = names.find(bi.objectId);
+            item.name = n != names.end() && !n->second.empty() ? n->second : "Objekt " + std::to_string(counter);
+            auto p = plates.find(bi.objectId);
+            item.plate = p != plates.end() ? p->second : 0;
+            result->items.push_back(std::move(item));
+        }
+        if (result->items.empty()) { setErr("Das 3MF enthält keine druckbaren Objekte."); return nullptr; }
+        return result.release();
+    } catch (const std::exception& e) {
+        setErr(std::string("3MF konnte nicht gelesen werden: ") + e.what());
+    } catch (...) {
+        setErr("3MF konnte nicht gelesen werden.");
+    }
+    return nullptr;
+}
+
+extern "C" void sl_3mf_destroy(sl_3mf* f) { delete f; }
+extern "C" int sl_3mf_object_count(const sl_3mf* f) { return f ? static_cast<int>(f->items.size()) : 0; }
+extern "C" const char* sl_3mf_object_name(const sl_3mf* f, int i) {
+    return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].name.c_str() : "";
+}
+extern "C" int sl_3mf_object_plate(const sl_3mf* f, int i) {
+    return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].plate : 0;
+}
+extern "C" size_t sl_3mf_object_triangle_count(const sl_3mf* f, int i) {
+    return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].tris.size() / 9 : 0;
+}
+
+extern "C" sl_mesh* sl_3mf_create_mesh(const sl_3mf* f, int i) {
+    if (!f || i < 0 || i >= static_cast<int>(f->items.size())) return nullptr;
+    auto mesh = new sl_mesh();
+    mesh->m.tris = f->items[i].tris;
+    sw::finishMesh(mesh->m);
+    return mesh;
+}
+
+// Einträge eines ZIP-Archivs (z. B. Profil-Pakete aus Bambu Studio/OrcaSlicer) auslesen.
+// Ausgabe: name<0x1F>inhalt<0x1E>name<0x1F>inhalt… für alle Einträge mit passender Endung.
+extern "C" int sl_zip_extract(const uint8_t* data, size_t len, const char* suffix,
+                              char** out, size_t* out_len, char* error, size_t cap) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    auto fail = [&](const std::string& m) {
+        if (error && cap) std::snprintf(error, cap, "%s", m.c_str());
+        return -1;
+    };
+    if (!data || !out) return fail("Keine Daten.");
+    try {
+        Zip zip(data, len);
+        std::string err;
+        if (!zip.open(err)) return fail("Die Datei ist kein ZIP-Paket.");
+        std::string suf = suffix ? suffix : "";
+        for (auto& c : suf) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        std::string result;
+        for (const auto& name : zip.names()) {
+            std::string lower = name;
+            for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!suf.empty() && (lower.size() < suf.size() || lower.compare(lower.size() - suf.size(), suf.size(), suf) != 0))
+                continue;
+            std::string content;
+            if (!zip.read(name, content, err)) return fail(err);
+            if (!result.empty()) result += '\x1e';
+            result += name;
+            result += '\x1f';
+            result += content;
+        }
+        *out = static_cast<char*>(std::malloc(result.size() + 1));
+        if (!*out) return fail("Zu wenig Speicher.");
+        std::memcpy(*out, result.c_str(), result.size() + 1);
+        if (out_len) *out_len = result.size();
+        return 0;
+    } catch (...) {
+        return fail("Das Paket konnte nicht gelesen werden.");
+    }
+}

@@ -1,0 +1,98 @@
+// Schichtwerk – interne Strukturen des Slice-Kerns
+#pragma once
+
+#include "clipper2/clipper.h"
+#include "include/slicer_engine.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace sw {
+
+using namespace Clipper2Lib;
+
+constexpr double SCALE = 1000.0; // 1 Einheit = 1 µm
+constexpr double kPi = 3.14159265358979323846;
+
+inline int64_t toI(double mm) { return static_cast<int64_t>(std::llround(mm * SCALE)); }
+inline double toMM(int64_t v) { return static_cast<double>(v) / SCALE; }
+
+struct Mesh {
+    std::vector<float> tris;    // 9 pro Dreieck
+    std::vector<float> normals; // 3 pro Dreieck
+    float mn[3] = {0, 0, 0};
+    float mx[3] = {0, 0, 0};
+};
+
+struct IndexedMesh {
+    std::vector<double> v;      // xyz
+    std::vector<uint32_t> idx;  // 3 pro Dreieck
+    double minz = 0, maxz = 0;
+};
+
+struct ToolPath {
+    int type = SL_PATH_OUTER_WALL;
+    bool closed = false;
+    Path64 pts;
+};
+
+struct Layer {
+    double z = 0;      // Oberkante
+    double h = 0;      // Schichthöhe
+    double w = 0;      // Linienbreite
+    Paths64 slice;     // Querschnitt aller Objekte
+    Paths64 overhang;
+    Paths64 support;
+    Paths64 supportIface;
+    std::vector<ToolPath> paths; // in Druckreihenfolge
+};
+
+struct GcodeStats {
+    double time_s = 0;
+    double filament_mm = 0;
+};
+
+// Fehler, die der Benutzer beheben kann (z. B. fehlerhafte G-Code-Vorlage)
+struct UserError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Vorlagen und Variablen des Druckers für die G-Code-Erzeugung
+struct GcodeContext {
+    std::string vars;
+    std::string layerChange, timeLapse, filamentStart, filamentEnd, machineLimits;
+    bool spaghettiDetector = false;
+};
+
+// slicing.cpp
+IndexedMesh buildIndexedMesh(const Mesh& m, const double t[16]);
+Paths64 sliceMesh(const IndexedMesh& mesh, const std::vector<uint32_t>& tris, double z);
+
+// regions.cpp
+void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
+                     const std::atomic<bool>& cancel, const std::function<void(double)>& progress);
+void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s);
+Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
+Paths64 opening(const Paths64& p, double r);
+
+// gcode.cpp
+std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s,
+                          const std::string& start, const std::string& end, const GcodeContext& ctx,
+                          GcodeStats& stats);
+
+// api.cpp: Normalen und Bounding-Box berechnen
+void finishMesh(Mesh& m);
+
+// Hilfsfunktion: parallel über [0,n)
+void parallelFor(size_t n, const std::function<void(size_t)>& fn, const std::atomic<bool>& cancel);
+
+} // namespace sw
+
+struct sl_mesh {
+    sw::Mesh m;
+};
