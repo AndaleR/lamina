@@ -1,4 +1,4 @@
-// Schichtwerk – C-Schnittstelle, STL-Import, Ablaufsteuerung
+// Lamina – C-Schnittstelle, STL-Import, Ablaufsteuerung
 #include "engine.hpp"
 #include <cstdlib>
 #include "templ.hpp"

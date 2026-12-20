@@ -1,4 +1,4 @@
-// Schichtwerk – Auswertung von G-Code-Vorlagen im Stil von Bambu Studio / PrusaSlicer
+// Lamina – Auswertung von G-Code-Vorlagen im Stil von Bambu Studio / PrusaSlicer
 // Unterstützt: [variable], {ausdruck}, {if …}{elsif …}{else}{endif},
 // Arithmetik, Vergleiche, &&/||/!, ?:, =~ /regex/, min/max/ceil/floor/round/int/abs.
 #pragma once

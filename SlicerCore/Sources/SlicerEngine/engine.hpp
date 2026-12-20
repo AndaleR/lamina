@@ -1,4 +1,4 @@
-// Schichtwerk – interne Strukturen des Slice-Kerns
+// Lamina – interne Strukturen des Slice-Kerns
 #pragma once
 
 #include "clipper2/clipper.h"

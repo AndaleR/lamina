@@ -1,4 +1,4 @@
-// Schichtwerk – FTPS-Upload und MQTT für Bambu-Lab-Drucker im LAN-only-/Entwicklermodus
+// Lamina – FTPS-Upload und MQTT für Bambu-Lab-Drucker im LAN-only-/Entwicklermodus
 #include "bambu_lan.h"
 #include "tls.h"
 
@@ -266,7 +266,7 @@ int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_f
     {
         buf_t b = {0};
         char cid[64];
-        snprintf(cid, sizeof cid, "schichtwerk-%ld", (long)time(NULL));
+        snprintf(cid, sizeof cid, "lamina-%ld", (long)time(NULL));
         b_str(&b, "MQTT");
         b_u8(&b, 4);       // 3.1.1
         b_u8(&b, 0xC2);    // Benutzer, Passwort, Clean Session

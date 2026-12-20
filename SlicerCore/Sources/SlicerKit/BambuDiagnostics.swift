@@ -69,10 +69,10 @@ public enum BambuDiagnostics {
             await nw.close()
             return
         }
-        let up = await nw.uploadTest(port: dataPort, name: "schichtwerk_test.txt",
+        let up = await nw.uploadTest(port: dataPort, name: "lamina_test.txt",
                                      data: Data("Lamina Verbindungstest\n".utf8))
         report(Line(ok: up.hasPrefix("226") || up.hasPrefix("250"), text: "Test-Upload: \(up)"))
-        _ = await nw.command("DELE schichtwerk_test.txt")
+        _ = await nw.command("DELE lamina_test.txt")
         await nw.close()
     }
 

@@ -1,4 +1,4 @@
-// Schichtwerk – Vorlagen-Auswertung (Bambu-Studio-kompatibel)
+// Lamina – Vorlagen-Auswertung (Bambu-Studio-kompatibel)
 #include "templ.hpp"
 
 #include <cctype>

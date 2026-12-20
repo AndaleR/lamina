@@ -1,6 +1,5 @@
 # Lamina – 3D-Druck-Slicer für das iPad
 
-(Interner Projektname: Schichtwerk)
 
 Native iPad-App (SwiftUI + SceneKit) mit eigenem Slice-Kern in C++ (Polygon-Operationen über Clipper2)
 für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an Bambuddy.
@@ -24,7 +23,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 
 ## Projekt öffnen
 
-`Schichtwerk.xcodeproj` in Xcode öffnen, Schema „Schichtwerk“, iPad-Simulator oder iPad wählen, ausführen.
+`Lamina.xcodeproj` in Xcode öffnen, Schema „Lamina“, iPad-Simulator oder iPad wählen, ausführen.
 Zum Slicen großer Modelle das Schema auf **Release** stellen (der C++-Kern ist im Debug-Modus langsam).
 
 ## Drucker einrichten
@@ -67,7 +66,7 @@ SlicerCore/                    Swift-Package
     threemf.cpp                3MF-Import
   Sources/BambuLAN/            FTPS-Upload und MQTT (Secure Transport)
   Sources/SlicerKit/           Swift-Schicht: Profile, Einstellungen, Slicen, Drucker
-App/Schichtwerk/               SwiftUI-App (Views/Theme.swift: Gestaltung)
+App/Lamina/               SwiftUI-App (Views/Theme.swift: Gestaltung)
 Tools/gen_bambu_profiles.py    Erzeugt die Profildatei aus Bambu Studio
 ```
 

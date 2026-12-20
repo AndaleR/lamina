@@ -1,4 +1,4 @@
-// Schichtwerk – Bambu-Lab-LAN-Anbindung (LAN-only + Entwicklermodus)
+// Lamina – Bambu-Lab-LAN-Anbindung (LAN-only + Entwicklermodus)
 // FTPS (implizit, Port 990, mit TLS-Sitzungs-Wiederverwendung) und MQTT 3.1.1 über TLS (Port 8883).
 // Alle Funktionen blockieren: aus einem Hintergrund-Thread aufrufen.
 

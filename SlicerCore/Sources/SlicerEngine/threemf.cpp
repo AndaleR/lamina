@@ -1,4 +1,4 @@
-// Schichtwerk – 3MF-Import (ZIP + XML), inkl. Bambu-Studio-Projekte mit Unterdateien und mehreren Platten
+// Lamina – 3MF-Import (ZIP + XML), inkl. Bambu-Studio-Projekte mit Unterdateien und mehreren Platten
 #include "engine.hpp"
 
 #include <zlib.h>

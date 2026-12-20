@@ -1,4 +1,4 @@
-// Schichtwerk – Mesh-Indizierung und Schnitt mit einer Z-Ebene
+// Lamina – Mesh-Indizierung und Schnitt mit einer Z-Ebene
 #include "engine.hpp"
 
 #include <unordered_map>

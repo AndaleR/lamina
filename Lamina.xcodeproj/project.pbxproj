@@ -11,14 +11,14 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		5C0FFEE00000000000000004 /* Schichtwerk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Schichtwerk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5C0FFEE00000000000000004 /* Lamina.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Lamina.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		5C0FFEE00000000000000005 /* Schichtwerk */ = {
+		5C0FFEE00000000000000005 /* Lamina */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			name = Schichtwerk;
-			path = App/Schichtwerk;
+			name = Lamina;
+			path = App/Lamina;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -38,7 +38,7 @@
 		5C0FFEE00000000000000002 = {
 			isa = PBXGroup;
 			children = (
-				5C0FFEE00000000000000005 /* Schichtwerk */,
+				5C0FFEE00000000000000005 /* Lamina */,
 				5C0FFEE00000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -46,7 +46,7 @@
 		5C0FFEE00000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				5C0FFEE00000000000000004 /* Schichtwerk.app */,
+				5C0FFEE00000000000000004 /* Lamina.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -54,9 +54,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		5C0FFEE00000000000000006 /* Schichtwerk */ = {
+		5C0FFEE00000000000000006 /* Lamina */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 5C0FFEE00000000000000010 /* Build configuration list for PBXNativeTarget "Schichtwerk" */;
+			buildConfigurationList = 5C0FFEE00000000000000010 /* Build configuration list for PBXNativeTarget "Lamina" */;
 			buildPhases = (
 				5C0FFEE00000000000000007 /* Sources */,
 				5C0FFEE00000000000000008 /* Frameworks */,
@@ -67,14 +67,14 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				5C0FFEE00000000000000005 /* Schichtwerk */,
+				5C0FFEE00000000000000005 /* Lamina */,
 			);
-			name = Schichtwerk;
+			name = Lamina;
 			packageProductDependencies = (
 				5C0FFEE0000000000000000B /* SlicerKit */,
 			);
-			productName = Schichtwerk;
-			productReference = 5C0FFEE00000000000000004 /* Schichtwerk.app */;
+			productName = Lamina;
+			productReference = 5C0FFEE00000000000000004 /* Lamina.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -92,7 +92,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 5C0FFEE0000000000000000D /* Build configuration list for PBXProject "Schichtwerk" */;
+			buildConfigurationList = 5C0FFEE0000000000000000D /* Build configuration list for PBXProject "Lamina" */;
 			developmentRegion = de;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -110,7 +110,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				5C0FFEE00000000000000006 /* Schichtwerk */,
+				5C0FFEE00000000000000006 /* Lamina */,
 			);
 		};
 /* End PBXProject section */
@@ -238,7 +238,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		5C0FFEE0000000000000000D /* Build configuration list for PBXProject "Schichtwerk" */ = {
+		5C0FFEE0000000000000000D /* Build configuration list for PBXProject "Lamina" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				5C0FFEE0000000000000000E /* Debug */,
@@ -247,7 +247,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		5C0FFEE00000000000000010 /* Build configuration list for PBXNativeTarget "Schichtwerk" */ = {
+		5C0FFEE00000000000000010 /* Build configuration list for PBXNativeTarget "Lamina" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				5C0FFEE00000000000000011 /* Debug */,

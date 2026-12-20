@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct SchichtwerkApp: App {
+struct LaminaApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

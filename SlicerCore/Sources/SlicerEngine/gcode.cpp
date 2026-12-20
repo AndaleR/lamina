@@ -1,4 +1,4 @@
-// Schichtwerk – G-Code-Erzeugung mit Zeitschätzung, Mindest-Schichtzeit und Fortschritt (M73)
+// Lamina – G-Code-Erzeugung mit Zeitschätzung, Mindest-Schichtzeit und Fortschritt (M73)
 #include "engine.hpp"
 #include "templ.hpp"
 
@@ -314,7 +314,7 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     vars.set("layer_num", 0);
     vars.set("layer_z", layers.empty() ? 0.0 : layers[0].z);
     if (!vars.has("layer_height")) vars.set("layer_height", s.layer_height);
-    // Platzhalter früherer Schichtwerk-Versionen
+    // Platzhalter früherer Versionen
     vars.set("nozzle_temp", s.nozzle_temp);
     vars.set("first_layer_nozzle_temp", s.first_layer_nozzle_temp);
     vars.set("bed_temp", s.bed_temp);

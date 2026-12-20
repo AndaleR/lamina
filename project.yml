@@ -1,5 +1,5 @@
 # XcodeGen-Projektbeschreibung:  brew install xcodegen && xcodegen generate
-name: Schichtwerk
+name: Lamina
 options:
   bundleIdPrefix: de.generation-i
   deploymentTarget:
@@ -11,21 +11,21 @@ packages:
     path: SlicerCore
 
 targets:
-  Schichtwerk:
+  Lamina:
     type: application
     platform: iOS
     sources:
-      - path: App/Schichtwerk
+      - path: App/Lamina
     dependencies:
       - package: SlicerCore
         product: SlicerKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: de.generation-i.schichtwerk
+        PRODUCT_BUNDLE_IDENTIFIER: com.andreasrinnerer.Lamina
         TARGETED_DEVICE_FAMILY: "2"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Schichtwerk
+        INFOPLIST_KEY_CFBundleDisplayName: Lamina
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
@@ -36,10 +36,10 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
 
 schemes:
-  Schichtwerk:
+  Lamina:
     build:
       targets:
-        Schichtwerk: all
+        Lamina: all
     run:
       # Release, damit der C++-Kern optimiert läuft (Debug ist um ein Vielfaches langsamer)
       config: Release

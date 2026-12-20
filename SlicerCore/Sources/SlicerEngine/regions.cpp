@@ -1,4 +1,4 @@
-// Schichtwerk – Wände, Infill, Top/Bottom, Stützen, Skirt/Brim, Reihenfolge
+// Lamina – Wände, Infill, Top/Bottom, Stützen, Skirt/Brim, Reihenfolge
 #include "engine.hpp"
 
 #include <algorithm>

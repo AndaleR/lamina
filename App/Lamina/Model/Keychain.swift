@@ -3,9 +3,20 @@ import Security
 
 /// Speichert den Drucker-Zugangscode im Schlüsselbund (nicht in den Einstellungen).
 enum Keychain {
-    private static let service = "de.generation-i.schichtwerk.printer"
+    private static let service = "com.andreasrinnerer.lamina.printer"
+    /// Früherer Dienstname (Projekt hieß intern anders); wird beim Laden einmalig übernommen.
+    private static let legacyService = "de.generation-i.schichtwerk.printer"
 
     static func load(_ account: String) -> String? {
+        if let v = read(account, service: service) { return v }
+        if let old = read(account, service: legacyService) {
+            save(old, for: account)
+            return old
+        }
+        return nil
+    }
+
+    private static func read(_ account: String, service: String) -> String? {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

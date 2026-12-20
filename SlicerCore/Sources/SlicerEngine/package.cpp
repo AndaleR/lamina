@@ -1,4 +1,4 @@
-// Schichtwerk – G-Code als .gcode.3mf verpacken (Format von Bambu Studio für Druckaufträge)
+// Lamina – G-Code als .gcode.3mf verpacken (Format von Bambu Studio für Druckaufträge)
 #include "engine.hpp"
 
 #include <zlib.h>

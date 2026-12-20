@@ -1,4 +1,4 @@
-// Schichtwerk – Slice-Kern (C-Schnittstelle)
+// Lamina – Slice-Kern (C-Schnittstelle)
 // Reines C, damit Swift das Modul direkt importieren kann (ohne C++-Interop).
 // Einheiten: Millimeter, Grad, °C, mm/s, mm³/s. Bett-Ursprung vorne links, Z nach oben.
 
