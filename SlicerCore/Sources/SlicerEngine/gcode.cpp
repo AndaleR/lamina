@@ -369,7 +369,6 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     em.line("; FEATURE: Custom");
     em.raw(startG);
     em.line("; MACHINE_START_GCODE_END");
-    em.line("; filament start gcode");
     em.raw(filStart);
     em.line("G90");
     em.line("G21");

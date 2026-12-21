@@ -469,6 +469,14 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         solid = opening(solid, w * 0.45);
         sparse = Difference(fillArea, solid, FillRule::NonZero);
 
+        // Füll-Linien reichen bis in die innerste Wand (15 % Überlappung, wie Bambu Studio)
+        // und ein Stück in angrenzendes Vollinfill, damit sie dort anbinden.
+        Paths64 sparseFill = sparse;
+        if (!sparse.empty()) {
+            const Paths64 reach = offset(island, -(walls.size() * w - w * 0.15));
+            sparseFill = Intersect(offset(sparse, w * 0.5), reach, FillRule::NonZero);
+        }
+
         if (!solid.empty()) {
             const double ang = (li % 2 == 0) ? 45.0 : 135.0;
             orderLines(fillLines(solid, ang, w), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
@@ -482,30 +490,30 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
                 Paths64 lines;
                 switch (s.infill_pattern) {
                     case SL_INFILL_LINES: {
-                        lines = fillLines(sparse, (li % 2 == 0) ? 45.0 : 135.0, w / dens);
+                        lines = fillLines(sparseFill, (li % 2 == 0) ? 45.0 : 135.0, w / dens);
                         break;
                     }
                     case SL_INFILL_TRIANGLES: {
                         for (double a : {0.0, 60.0, 120.0}) {
-                            Paths64 p = fillLines(sparse, a, 3.0 * w / dens);
+                            Paths64 p = fillLines(sparseFill, a, 3.0 * w / dens);
                             lines.insert(lines.end(), p.begin(), p.end());
                         }
                         break;
                     }
                     case SL_INFILL_HONEYCOMB: {
-                        lines = honeycombLines(sparse, 1.1547005 * w / dens);
+                        lines = honeycombLines(sparseFill, 1.1547005 * w / dens);
                         orderLines(std::move(lines), SL_PATH_SPARSE_INFILL, 0.05, sparse, pos, out);
                         lines.clear();
                         break;
                     }
                     case SL_INFILL_GYROID: {
-                        lines = gyroidLines(sparse, 2.4 * w / dens, L.z);
+                        lines = gyroidLines(sparseFill, 2.4 * w / dens, L.z);
                         break;
                     }
                     case SL_INFILL_CUBIC: {
                         const double sp = 3.0 * w / dens;
                         for (double a : {0.0, 60.0, 120.0}) {
-                            Paths64 p = fillLines(sparse, a, sp, L.z);
+                            Paths64 p = fillLines(sparseFill, a, sp, L.z);
                             lines.insert(lines.end(), p.begin(), p.end());
                         }
                         break;
@@ -525,7 +533,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
                     }
                     default: { // Grid
                         for (double a : {45.0, 135.0}) {
-                            Paths64 p = fillLines(sparse, a, 2.0 * w / dens);
+                            Paths64 p = fillLines(sparseFill, a, 2.0 * w / dens);
                             lines.insert(lines.end(), p.begin(), p.end());
                         }
                         break;

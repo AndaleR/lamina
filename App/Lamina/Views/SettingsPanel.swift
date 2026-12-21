@@ -1,5 +1,8 @@
 import SlicerKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Druckprofil: Drucker, Qualität, Filament und alle Details
@@ -260,6 +263,20 @@ struct SettingsPanel: View {
             if let m = model.filamentSyncMessage {
                 Text(m).font(.footnote).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !model.printerTraysRaw.isEmpty {
+                Button {
+                    #if canImport(UIKit)
+                    UIPasteboard.general.string = model.printerTraysRaw
+                    #endif
+                    model.filamentSyncMessage = "Fachdaten kopiert – bitte an den Entwickler schicken."
+                } label: {
+                    Label("Fachdaten kopieren", systemImage: "doc.on.doc")
+                        .font(.footnote)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textSecondary)
             }
 
             HStack {

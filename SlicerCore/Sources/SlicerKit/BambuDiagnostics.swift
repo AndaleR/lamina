@@ -8,6 +8,7 @@ public enum BambuDiagnostics {
         public let id = UUID()
         public let ok: Bool?      // nil = Info
         public let text: String
+        public init(ok: Bool?, text: String) { self.ok = ok; self.text = text }
     }
 
     public static func run(config: BambuPrinterConfig, accessCode: String,
