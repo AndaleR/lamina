@@ -349,7 +349,7 @@ struct SendToPrinterSheet: View {
                     case .confirm:
                         if let p = model.printer {
                             Card("Filament", symbol: "paintpalette.fill") {
-                                ValueRow(title: "Quelle", value: p.source == .ams ? "AMS Fach \(p.amsSlot)" : p.source.title)
+                                ValueRow(title: "Quelle", value: p.source == .ams ? "AMS \(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)" : p.source.title)
                                 ValueRow(title: "Profil", value: model.settings.filamentTitle)
                             }
                         }

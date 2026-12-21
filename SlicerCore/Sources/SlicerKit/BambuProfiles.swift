@@ -279,6 +279,23 @@ public final class BambuProfiles: @unchecked Sendable {
         }
     }
 
+    /// Passendes Profil zu einem Drucker-Fach: zuerst über die Bambu-Filament-ID
+    /// (tray_info_idx), sonst ein generisches Profil des gleichen Typs.
+    public func filamentProfile(trayInfoIdx: String, type: String,
+                                variant: BambuPrinterModel.Variant) -> String? {
+        let names = userFilamentKeys(for: variant) + variant.filaments
+        if !trayInfoIdx.isEmpty {
+            let hits = names.filter { flatten("filament", $0)["filament_id"]?.first == trayInfoIdx }
+            if let best = hits.first(where: { Self.source($0) == .bambuStudio }) ?? hits.first { return best }
+        }
+        let t = type.uppercased()
+        guard !t.isEmpty else { return nil }
+        let sameType = names.filter { (flatten("filament", $0)["filament_type"]?.first ?? "").uppercased() == t }
+        return sameType.first { Self.title($0).hasPrefix("Generic") && Self.source($0) == .bambuStudio }
+            ?? sameType.first { Self.source($0) == .bambuStudio }
+            ?? sameType.first
+    }
+
     /// Ist ein Filamentprofil für diese Düsenvariante wählbar?
     public func isFilament(_ key: String, availableIn variant: BambuPrinterModel.Variant) -> Bool {
         variant.filaments.contains(key) || userFilamentKeys(for: variant).contains(key)

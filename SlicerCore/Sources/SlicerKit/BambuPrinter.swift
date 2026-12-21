@@ -58,6 +58,7 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
     public var storagePath = StoragePath.root
     public var source = FilamentSource.amsHT
     public var amsSlot = 1            // 1…4
+    public var amsUnit = 0            // AMS-ID: 0–3 AMS, 128+ AMS HT
     public var bedLeveling = true
     public var timelapse = false
 
@@ -95,6 +96,7 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
         storagePath = (try? c.decode(StoragePath.self, forKey: .storagePath)) ?? .root
         source = (try? c.decode(FilamentSource.self, forKey: .source)) ?? .amsHT
         amsSlot = (try? c.decode(Int.self, forKey: .amsSlot)) ?? 1
+        amsUnit = (try? c.decode(Int.self, forKey: .amsUnit)) ?? 0
         bedLeveling = (try? c.decode(Bool.self, forKey: .bedLeveling)) ?? true
         timelapse = (try? c.decode(Bool.self, forKey: .timelapse)) ?? false
     }
@@ -103,10 +105,13 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
     var amsMapping: (useAMS: Bool, mapping: [Int], mapping2: [[String: Int]]) {
         switch source {
         case .external: return (false, [], [["ams_id": 255, "slot_id": 0]])
-        case .amsHT: return (true, [128], [["ams_id": 128, "slot_id": 0]])
+        case .amsHT:
+            let id = amsUnit >= 128 ? amsUnit : 128
+            return (true, [id], [["ams_id": id, "slot_id": 0]])
         case .ams:
+            let unit = max(0, min(3, amsUnit < 128 ? amsUnit : 0))
             let slot = max(0, min(3, amsSlot - 1))
-            return (true, [slot], [["ams_id": 0, "slot_id": slot]])
+            return (true, [unit * 4 + slot], [["ams_id": unit, "slot_id": slot]])
         }
     }
 
@@ -134,6 +139,15 @@ public struct AMSTray: Sendable, Identifiable {
         if isHT { return "AMS HT" }
         return "AMS \(amsId + 1) · Fach \(slot + 1)"
     }
+    /// Kurzbezeichnung wie in Bambu Studio: A1…A4, B1…, HT, Ext
+    public var shortTitle: String {
+        if isExternal { return "Ext" }
+        if isHT { return amsId == 128 ? "HT" : "HT\(amsId - 127)" }
+        let letter = String(UnicodeScalar(UInt8(65 + max(0, min(25, amsId)))))
+        return "\(letter)\(slot + 1)"
+    }
+    /// Materialname, z. B. „PLA Basic“, sonst der Typ
+    public var materialName: String { subBrand.isEmpty ? type : subBrand }
 }
 
 public struct PrinterStatus: Sendable {

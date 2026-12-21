@@ -226,51 +226,75 @@ struct SettingsPanel: View {
                 set: { model.settings.filamentColor = $0.hexString })
     }
 
-    private static let colorPresets = ["#FFFFFF", "#000000", "#8E8E93", "#E53935", "#FB8C00",
-                                       "#FDD835", "#43A047", "#00ACC1", "#1E88E5", "#8E24AA", "#F06292", "#8D6E63"]
-
     @ViewBuilder private var colorRows: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Farbe").font(.subheadline).foregroundStyle(.white)
+                Text("Im Drucker").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 Spacer()
-                Text(s.filamentColor.uppercased()).font(.footnote.monospaced()).foregroundStyle(Theme.textSecondary)
-                ColorPicker("Farbe", selection: filamentColorBinding, supportsOpacity: false)
-                    .labelsHidden()
+                Button {
+                    Task { await model.refreshTrays() }
+                } label: {
+                    if model.filamentSyncBusy { ProgressView().controlSize(.small) }
+                    else { Label("Vom Drucker lesen", systemImage: "arrow.triangle.2.circlepath") }
+                }
+                .font(.footnote.weight(.medium))
+                .disabled(model.filamentSyncBusy || !model.printerReady)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Self.colorPresets, id: \.self) { hex in
-                        Button { model.settings.filamentColor = hex } label: {
-                            FilamentSwatch(hex: hex, size: 28)
-                                .overlay(Circle().strokeBorder(Theme.accent, lineWidth:
-                                         s.filamentColor.uppercased() == hex ? 2.5 : 0).padding(-3))
-                        }
-                        .buttonStyle(.plain)
+
+            if !model.printerReady {
+                Text("Zum Auslesen zuerst den Drucker im Tab „Drucker“ einrichten.")
+                    .font(.footnote).foregroundStyle(Theme.textTertiary)
+            } else if model.printerTrays.isEmpty && !model.filamentSyncBusy {
+                Text("Tippe auf „Vom Drucker lesen“, um die eingelegten Filamente zu sehen.")
+                    .font(.footnote).foregroundStyle(Theme.textTertiary)
+            }
+
+            if !model.printerTrays.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
+                    ForEach(model.printerTrays) { t in
+                        trayButton(t)
                     }
                 }
-                .padding(4)
             }
-            Button {
-                Task { await model.readFilamentFromPrinter() }
-            } label: {
-                HStack(spacing: 8) {
-                    if model.filamentSyncBusy { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "arrow.triangle.2.circlepath") }
-                    Text("Vom Drucker lesen")
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.filamentSyncBusy || !model.printerReady)
+
             if let m = model.filamentSyncMessage {
                 Text(m).font(.footnote).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !model.printerReady {
-                Text("Zum Auslesen zuerst den Drucker im Tab „Drucker“ einrichten.")
-                    .font(.footnote).foregroundStyle(Theme.textTertiary)
+            }
+
+            HStack {
+                Text("Farbe für Vorschau").font(.footnote).foregroundStyle(Theme.textSecondary)
+                Spacer()
+                ColorPicker("Farbe", selection: filamentColorBinding, supportsOpacity: false)
+                    .labelsHidden()
             }
         }
+        .task {
+            if model.printerReady && model.printerTrays.isEmpty { await model.refreshTrays(silent: true) }
+        }
+    }
+
+    private func trayButton(_ t: AMSTray) -> some View {
+        let selected = model.isSelected(t)
+        return Button { model.useTray(t) } label: {
+            HStack(spacing: 8) {
+                FilamentSwatch(hex: t.colorHex ?? "#808080", size: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.shortTitle).font(.caption2.weight(.bold)).foregroundStyle(Theme.textSecondary)
+                    Text(t.materialName.isEmpty ? "Unbekannt" : t.materialName)
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(8)
+            .background(Theme.cardRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Stützen & Haftung

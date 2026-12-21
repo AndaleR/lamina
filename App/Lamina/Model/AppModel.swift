@@ -137,48 +137,55 @@ final class AppModel {
 
     var filamentSyncMessage: String?
     var filamentSyncBusy = false
+    /// Fächer, die der Drucker zuletzt gemeldet hat
+    var printerTrays: [AMSTray] = []
 
-    /// Das Fach des Druckers, das zur gewählten Filamentquelle passt
-    func trayForSelectedSource(in trays: [AMSTray]) -> AMSTray? {
-        guard let p = printer else { return nil }
-        switch p.source {
-        case .external: return trays.first { $0.isExternal }
-        case .amsHT: return trays.first { $0.isHT }
-        case .ams: return trays.first { $0.amsId == 0 && $0.slot == max(0, min(3, p.amsSlot - 1)) }
-        }
-    }
-
-    /// Liest Farbe (und Typ) des gewählten Fachs vom Drucker
-    func readFilamentFromPrinter() async {
+    /// Liest die Filamentfächer (Material und Farbe) vom Drucker
+    func refreshTrays(silent: Bool = false) async {
         guard let p = printer, printerReady else {
-            filamentSyncMessage = "Bitte zuerst im Tab „Drucker“ Adresse, Seriennummer und Zugangscode eintragen."
+            if !silent { filamentSyncMessage = "Bitte zuerst im Tab „Drucker“ Adresse, Seriennummer und Zugangscode eintragen." }
             return
         }
         filamentSyncBusy = true
-        filamentSyncMessage = nil
+        if !silent { filamentSyncMessage = nil }
         defer { filamentSyncBusy = false }
         do {
             let st = try await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode)
-            guard let tray = trayForSelectedSource(in: st.trays) else {
-                filamentSyncMessage = st.trays.isEmpty
-                    ? "Der Drucker hat keine Filamentdaten gemeldet."
-                    : "Für die gewählte Quelle (\(p.source.title)) meldet der Drucker kein Fach."
-                return
-            }
-            guard let hex = tray.colorHex else {
-                filamentSyncMessage = "\(tray.title): kein Filament erkannt."
-                return
-            }
-            settings.filamentColor = hex
-            let name = tray.subBrand.isEmpty ? tray.type : tray.subBrand
-            var text = "\(tray.title): \(name.isEmpty ? "Farbe" : name) \(hex) übernommen."
-            if !tray.type.isEmpty, tray.type.uppercased() != settings.filamentType.uppercased() {
-                text += " Achtung: im Drucker liegt \(tray.type), gewählt ist \(settings.filamentType)."
-            }
-            filamentSyncMessage = text
+            printerTrays = st.trays.filter { !$0.isEmpty }
+            if printerTrays.isEmpty { filamentSyncMessage = "Der Drucker meldet kein eingelegtes Filament." }
         } catch {
-            filamentSyncMessage = error.localizedDescription
+            if !silent { filamentSyncMessage = error.localizedDescription }
         }
+    }
+
+    /// Ist dieses Fach die aktuelle Filamentquelle?
+    func isSelected(_ t: AMSTray) -> Bool {
+        guard let p = printer else { return false }
+        if t.isExternal { return p.source == .external }
+        if t.isHT { return p.source == .amsHT && (p.amsUnit >= 128 ? p.amsUnit : 128) == t.amsId }
+        return p.source == .ams && p.amsUnit == t.amsId && p.amsSlot == t.slot + 1
+    }
+
+    /// Übernimmt Material, Farbe und Fach eines Drucker-Fachs
+    func useTray(_ t: AMSTray) {
+        // Filamentquelle für den Druckauftrag
+        if var p = printer {
+            if t.isExternal { p.source = .external }
+            else if t.isHT { p.source = .amsHT; p.amsUnit = t.amsId }
+            else { p.source = .ams; p.amsUnit = t.amsId; p.amsSlot = t.slot + 1 }
+            printer = p
+        }
+        // Profil
+        var text = "\(t.shortTitle): "
+        if let v = settings.printerModelInfo?.variant(settings.nozzle),
+           let name = BambuProfiles.shared.filamentProfile(trayInfoIdx: t.trayInfoIdx, type: t.type, variant: v) {
+            settings.applyFilament(name)
+            text += BambuProfiles.title(name)
+        } else {
+            text += "kein passendes Profil gefunden, \(settings.filamentTitle) bleibt"
+        }
+        if let hex = t.colorHex { settings.filamentColor = hex }
+        filamentSyncMessage = text
     }
 
     var diagnosticLines: [BambuDiagnostics.Line] = []
