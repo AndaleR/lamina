@@ -105,6 +105,24 @@ Paths64 fillLines(const Paths64& region, double angleDeg, double spacingMM, doub
 }
 
 
+// Linienenden in Linienrichtung verlängern (damit Füllung an Wände anbindet)
+Paths64 extendEnds(Paths64 lines, double eMM) {
+    const double e = eMM * SCALE;
+    for (auto& l : lines) {
+        if (l.size() < 2) continue;
+        auto ext = [&](Point64& p, const Point64& q) {
+            const double dx = static_cast<double>(p.x - q.x), dy = static_cast<double>(p.y - q.y);
+            const double d = std::hypot(dx, dy);
+            if (d < 1) return;
+            p.x += static_cast<int64_t>(std::llround(dx / d * e));
+            p.y += static_cast<int64_t>(std::llround(dy / d * e));
+        };
+        ext(l.front(), l[1]);
+        ext(l.back(), l[l.size() - 2]);
+    }
+    return lines;
+}
+
 // Offene Polylinien am Bereich beschneiden
 Paths64 clipOpen(const Paths64& lines, const Paths64& region) {
     if (lines.empty() || region.empty()) return {};
@@ -443,9 +461,12 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         done[bi] = true;
         const Paths64& island = islands[bi];
 
+        // Linienabstand nebeneinanderliegender Bahnen (Slic3r-Modell): Bahnen mit
+        // gerundeten Flanken überlappen um h·(1−π/4), sonst bleiben Rillen
+        const double sp = w - L.h * (1.0 - kPi / 4.0);
         std::vector<Paths64> walls;
         for (int k = 0; k < std::max(1, s.wall_count); ++k) {
-            Paths64 loop = offset(island, -(w * 0.5 + k * w));
+            Paths64 loop = offset(island, -(w * 0.5 + k * sp));
             if (loop.empty()) break;
             walls.push_back(SimplifyPaths(loop, 0.005 * SCALE));
         }
@@ -459,8 +480,9 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             orderLoops(walls[k], SL_PATH_INNER_WALL, false, pos, out);
         orderLoops(walls[0], SL_PATH_OUTER_WALL, true, pos, out);
 
-        // Infill-Bereich: innerste Wand minus halbe Linie, 15 % Überlappung
-        const double inset = walls.size() * w + w * 0.5 - w * 0.15;
+        // Infill-Bereich: Innenkante der innersten Wand plus halber Linienabstand, 15 % Überlappung
+        const double innerEdge = w + (walls.size() - 1) * sp;
+        const double inset = innerEdge + sp * 0.5 - w * 0.15;
         Paths64 fillArea = offset(island, -inset);
         if (fillArea.empty()) continue;
 
@@ -473,19 +495,23 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         // und ein Stück in angrenzendes Vollinfill, damit sie dort anbinden.
         Paths64 sparseFill = sparse;
         if (!sparse.empty()) {
-            const Paths64 reach = offset(island, -(walls.size() * w - w * 0.15));
+            const Paths64 reach = offset(island, -(innerEdge - w * 0.15));
             sparseFill = Intersect(offset(sparse, w * 0.5), reach, FillRule::NonZero);
         }
 
         if (!solid.empty()) {
             const double ang = (li % 2 == 0) ? 45.0 : 135.0;
-            orderLines(fillLines(solid, ang, w), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
+            // Enden bis 15 % in die Wand führen; Bahnen parallel zur Wand bleiben unverändert
+            const Paths64 solidReach = Intersect(offset(solid, w * 0.6),
+                                                 offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
+            Paths64 sl = clipOpen(extendEnds(fillLines(solid, ang, sp), w), solidReach);
+            orderLines(std::move(sl), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
         }
         const double dens = std::clamp(s.infill_density, 0.0, 1.0);
         if (!sparse.empty() && dens > 0.001) {
             if (dens >= 0.99) {
                 const double ang = (li % 2 == 0) ? 45.0 : 135.0;
-                orderLines(fillLines(sparse, ang, w), SL_PATH_SPARSE_INFILL, w * 3.0, sparse, pos, out);
+                orderLines(fillLines(sparse, ang, sp), SL_PATH_SPARSE_INFILL, w * 3.0, sparse, pos, out);
             } else {
                 Paths64 lines;
                 switch (s.infill_pattern) {
