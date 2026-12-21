@@ -11,25 +11,69 @@ struct SettingsPanel: View {
     @State private var showGcode = false
     @State private var showFilaments = false
     @State private var confirmReset = false
+    /// Normal: was man pro Druck entscheidet. Experte: Feinabstimmung.
+    @AppStorage("lamina.expertSettings") private var expert = false
 
     private var s: SliceSettings { model.settings }
 
     var body: some View {
         VStack(spacing: 12) {
+            modeSwitch
             printerCard
             qualityCard
             filamentCard
             supportCard
 
-            Disclosure("Wände & Deckflächen", symbol: "square.stack.3d.down.right",
-                       summary: "\(s.wallCount) Wände · \(s.topLayers)/\(s.bottomLayers) Schichten") {
-                IntRow(title: "Wandlinien", value: $model.settings.wallCount, range: 1...10)
-                IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
-                IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
-                RowDivider()
+            if expert { expertSections }
+
+            Button(role: .destructive) { confirmReset = true } label: {
+                Label("Profilwerte zurücksetzen", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(SecondaryButtonStyle(tint: Theme.danger))
+            .padding(.top, 4)
+
+            Text("Profile: Bambu Studio (Bambu Lab) und OrcaSlicer-Filamentbibliothek, beide AGPL-3.0")
+                .font(.caption2)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.bottom, 8)
+        }
+        .sheet(isPresented: $showGcode) {
+            GcodeEditor(model: model)
+                .largeSheet()
+        }
+        .sheet(isPresented: $showFilaments) {
+            FilamentPicker(model: model)
+                .largeSheet()
+        }
+        .confirmationDialog("Alle Werte auf das Profil „\(s.processTitle)“ mit „\(s.filamentTitle)“ zurücksetzen?",
+                            isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Zurücksetzen", role: .destructive) { model.resetSettings() }
+        }
+    }
+
+    // MARK: Modus
+
+    private var modeSwitch: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Ansicht", selection: $expert) {
+                Text("Normal").tag(false)
+                Text("Experte").tag(true)
+            }
+            .pickerStyle(.segmented)
+            Text(expert
+                 ? "Alle Einstellungen, auch zur Feinabstimmung."
+                 : "Die Einstellungen, die man pro Druck entscheidet. Alles andere kommt aus dem Profil.")
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+        }
+    }
+
+    /// Nur im Expertenmodus
+    @ViewBuilder private var expertSections: some View {
+            Disclosure("Linienbreiten", symbol: "line.3.horizontal",
+                       summary: String(format: "%.2f mm", s.lineWidth)) {
                 NumberRow(title: "Linienbreite", value: $model.settings.lineWidth, unit: "mm", step: 0.01, range: 0.1...2.0)
                 NumberRow(title: "Linienbreite 1. Schicht", value: $model.settings.firstLayerLineWidth, unit: "mm", step: 0.01, range: 0.1...2.0)
-                NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
             }
 
             Disclosure("Kühlung", symbol: "fan",
@@ -79,29 +123,6 @@ struct SettingsPanel: View {
                 .buttonStyle(SecondaryButtonStyle())
             }
 
-            Button(role: .destructive) { confirmReset = true } label: {
-                Label("Profilwerte zurücksetzen", systemImage: "arrow.counterclockwise")
-            }
-            .buttonStyle(SecondaryButtonStyle(tint: Theme.danger))
-            .padding(.top, 4)
-
-            Text("Profile: Bambu Studio (Bambu Lab) und OrcaSlicer-Filamentbibliothek, beide AGPL-3.0")
-                .font(.caption2)
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.bottom, 8)
-        }
-        .sheet(isPresented: $showGcode) {
-            GcodeEditor(model: model)
-                .largeSheet()
-        }
-        .sheet(isPresented: $showFilaments) {
-            FilamentPicker(model: model)
-                .largeSheet()
-        }
-        .confirmationDialog("Alle Werte auf das Profil „\(s.processTitle)“ mit „\(s.filamentTitle)“ zurücksetzen?",
-                            isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Zurücksetzen", role: .destructive) { model.resetSettings() }
-        }
     }
 
     // MARK: Drucker
@@ -170,6 +191,13 @@ struct SettingsPanel: View {
             PercentRow(title: "Infill-Dichte", value: $model.settings.infillDensity)
             MenuRow(title: "Infill-Muster", selection: $model.settings.infillPattern,
                     options: InfillPattern.allCases, label: { $0.title })
+            RowDivider()
+            IntRow(title: "Wandlinien", value: $model.settings.wallCount, range: 1...10)
+            IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
+            IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
+            if expert {
+                NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
+            }
         }
     }
 
@@ -215,11 +243,13 @@ struct SettingsPanel: View {
             }
 
             NumberRow(title: "Düse", value: $model.settings.nozzleTemp, unit: "°C", step: 5, range: 150...350, digits: 0)
-            NumberRow(title: "Düse 1. Schicht", value: $model.settings.firstLayerNozzleTemp, unit: "°C", step: 5, range: 150...350, digits: 0)
             NumberRow(title: "Bett", value: $model.settings.bedTemp, unit: "°C", step: 5, range: 0...120, digits: 0)
-            NumberRow(title: "Bett 1. Schicht", value: $model.settings.firstLayerBedTemp, unit: "°C", step: 5, range: 0...120, digits: 0)
-            NumberRow(title: "Max. Volumenstrom", value: $model.settings.maxVolumetricSpeed, unit: "mm³/s", step: 1, range: 1...80, digits: 1)
-            NumberRow(title: "Flussrate", value: $model.settings.flowRatio, unit: "", step: 0.01, range: 0.5...1.5, digits: 3)
+            if expert {
+                NumberRow(title: "Düse 1. Schicht", value: $model.settings.firstLayerNozzleTemp, unit: "°C", step: 5, range: 150...350, digits: 0)
+                NumberRow(title: "Bett 1. Schicht", value: $model.settings.firstLayerBedTemp, unit: "°C", step: 5, range: 0...120, digits: 0)
+                NumberRow(title: "Max. Volumenstrom", value: $model.settings.maxVolumetricSpeed, unit: "mm³/s", step: 1, range: 1...80, digits: 1)
+                NumberRow(title: "Flussrate", value: $model.settings.flowRatio, unit: "", step: 0.01, range: 0.5...1.5, digits: 3)
+            }
         }
     }
 
@@ -321,6 +351,8 @@ struct SettingsPanel: View {
             ToggleRow(title: "Stützstrukturen", subtitle: "für Überhänge", isOn: $model.settings.supportEnabled)
             if s.supportEnabled {
                 ToggleRow(title: "Nur auf der Druckplatte", isOn: $model.settings.supportBuildplateOnly)
+            }
+            if s.supportEnabled && expert {
                 NumberRow(title: "Grenzwinkel", value: $model.settings.supportThresholdAngle, unit: "°", step: 5, range: 5...85, digits: 0)
                 PercentRow(title: "Dichte", value: $model.settings.supportDensity, range: 0.05...0.5)
                 NumberRow(title: "Abstand XY", value: $model.settings.supportXYDistance, unit: "mm", step: 0.05, range: 0...3)
@@ -330,7 +362,7 @@ struct SettingsPanel: View {
             RowDivider()
             NumberRow(title: "Brim-Breite", value: $model.settings.brimWidth, unit: "mm", step: 1, range: 0...20, digits: 1)
             IntRow(title: "Skirt-Linien", value: $model.settings.skirtLoops, range: 0...5)
-            if s.skirtLoops > 0 {
+            if s.skirtLoops > 0 && expert {
                 NumberRow(title: "Skirt-Abstand", value: $model.settings.skirtDistance, unit: "mm", step: 1, range: 0.5...20, digits: 1)
             }
         }

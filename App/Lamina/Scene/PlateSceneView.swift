@@ -332,7 +332,6 @@ final class SceneCoordinator: NSObject {
         for (i, n) in layerNodes.enumerated() {
             guard let n else { continue }
             n.isHidden = only ? (i != current) : (i > current)
-            n.opacity = (i == current || only) ? 1.0 : 0.85
         }
     }
 
@@ -347,21 +346,35 @@ final class SceneCoordinator: NSObject {
     /// Baut die Schichten im Hintergrund auf, aktuelle Schicht zuerst sichtbar.
     private func startBuilding(result: SliceResult, hidden: Set<PathKind>) {
         let count = result.layerCount
+        let width = Float(model.settings.lineWidth)
+        let firstWidth = Float(model.settings.firstLayerLineWidth)
         buildTask = Task { [weak self] in
             let batch = 12
             var start = 0
+            var segments = 0
             while start < count {
                 if Task.isCancelled { return }
                 let range = start..<min(count, start + batch)
+                // Bahnen als plastische Stränge; ab einer Obergrenze wieder als Linien (Speicher)
+                let ribbons = segments < SceneCoordinator.ribbonSegmentBudget
                 let meshes = await Task.detached(priority: .userInitiated) {
-                    range.map { SceneCoordinator.layerLines(result: result, layer: $0, hidden: hidden) }
+                    range.map { li -> LayerLines in
+                        let z = Float(result.layerZ(li))
+                        let h = li == 0 ? z : z - Float(result.layerZ(li - 1))
+                        return SceneCoordinator.layerLines(result: result, layer: li, hidden: hidden,
+                                                           ribbonWidth: ribbons ? (li == 0 ? firstWidth : width) : nil,
+                                                           ribbonHeight: max(0.04, h))
+                    }
                 }.value
                 guard let self, !Task.isCancelled, self.builtResult === result else { return }
                 for (offset, lm) in meshes.enumerated() {
                     let li = range.lowerBound + offset
                     guard lm.points.count >= 2 else { continue }
-                    let node = SCNNode(geometry: SceneCoordinator.lineGeometry(points: lm.points, colors: lm.colors,
-                                                                               color: .white))
+                    segments += lm.points.count / 2
+                    let geo = lm.indices.isEmpty
+                        ? SceneCoordinator.lineGeometry(points: lm.points, colors: lm.colors, color: .white)
+                        : SceneCoordinator.ribbonGeometry(lm)
+                    let node = SCNNode(geometry: geo)
                     node.name = "layer\(li)"
                     self.pathsRoot.addChildNode(node)
                     if li < self.layerNodes.count { self.layerNodes[li] = node }
@@ -433,7 +446,15 @@ final class SceneCoordinator: NSObject {
     struct LayerLines: Sendable {
         var points: [SIMD3<Float>] = []
         var colors: [SIMD4<Float>] = []
+        // Strang-Darstellung (leer = Linien)
+        var vertices: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var vertexColors: [SIMD4<Float>] = []
+        var indices: [UInt32] = []
     }
+
+    /// Ab so vielen Segmenten werden weitere Schichten als Linien gezeichnet (Speicher)
+    nonisolated static let ribbonSegmentBudget = 1_200_000
 
     nonisolated static func color(for kind: PathKind) -> SIMD4<Float> {
         switch kind {
@@ -447,7 +468,8 @@ final class SceneCoordinator: NSObject {
         }
     }
 
-    nonisolated static func layerLines(result: SliceResult, layer: Int, hidden: Set<PathKind>) -> LayerLines {
+    nonisolated static func layerLines(result: SliceResult, layer: Int, hidden: Set<PathKind>,
+                                       ribbonWidth: Float? = nil, ribbonHeight: Float = 0.2) -> LayerLines {
         var out = LayerLines()
         let z = Float(result.layerZ(layer))
         for path in result.paths(layer: layer) where !hidden.contains(path.kind) {
@@ -464,7 +486,67 @@ final class SceneCoordinator: NSObject {
                 out.colors.append(c); out.colors.append(c)
             }
         }
+        if let w = ribbonWidth { buildRibbons(&out, width: w, height: ribbonHeight) }
         return out
+    }
+
+    /// Jedes Segment als Strang mit gewölbtem Querschnitt (Seite, Schulter, Oberseite),
+    /// damit Schichten plastisch und undurchsichtig wirken
+    nonisolated static func buildRibbons(_ out: inout LayerLines, width: Float, height: Float) {
+        let n = out.points.count / 2
+        out.vertices.reserveCapacity(n * 4)
+        out.normals.reserveCapacity(n * 4)
+        out.vertexColors.reserveCapacity(n * 4)
+        out.indices.reserveCapacity(n * 18)
+        let hw = width * 0.48
+        let up = SIMD3<Float>(0, 0, 1)
+        for i in 0..<n {
+            let a = out.points[2 * i], b = out.points[2 * i + 1]
+            var d = SIMD2(b.x - a.x, b.y - a.y)
+            let len = simd_length(d)
+            if len < 1e-4 { continue }
+            d /= len
+            let side = SIMD3(-d.y, d.x, 0)          // links
+            let c = out.colors[2 * i]
+            // Querschnitt: links Mitte, links oben, rechts oben, rechts Mitte
+            let offs: [(Float, Float)] = [(-hw, -height * 0.5), (-hw * 0.55, 0), (hw * 0.55, 0), (hw, -height * 0.5)]
+            let nrm: [SIMD3<Float>] = [side, simd_normalize(side * 0.6 + up), simd_normalize(-side * 0.6 + up), -side]
+            let base = UInt32(out.vertices.count)
+            for p in [a, b] {
+                for k in 0..<4 {
+                    out.vertices.append(p + side * -offs[k].0 + SIMD3(0, 0, offs[k].1))
+                    out.normals.append(nrm[k])
+                    out.vertexColors.append(c)
+                }
+            }
+            // Vierecke zwischen benachbarten Querschnittspunkten (a: base+k, b: base+4+k)
+            for k in 0..<3 {
+                let a0 = base + UInt32(k), a1 = base + UInt32(k + 1)
+                let b0 = base + 4 + UInt32(k), b1 = base + 4 + UInt32(k + 1)
+                out.indices += [a0, b0, b1, a0, b1, a1]
+            }
+        }
+    }
+
+    static func ribbonGeometry(_ lm: LayerLines) -> SCNGeometry {
+        func source<T>(_ arr: [T], _ sem: SCNGeometrySource.Semantic, comps: Int) -> SCNGeometrySource {
+            let data = arr.withUnsafeBufferPointer { Data(buffer: $0) }
+            return SCNGeometrySource(data: data, semantic: sem, vectorCount: arr.count,
+                                     usesFloatComponents: true, componentsPerVector: comps,
+                                     bytesPerComponent: MemoryLayout<Float>.size,
+                                     dataOffset: 0, dataStride: MemoryLayout<T>.stride)
+        }
+        let element = SCNGeometryElement(indices: lm.indices, primitiveType: .triangles)
+        let geo = SCNGeometry(sources: [source(lm.vertices, .vertex, comps: 3),
+                                        source(lm.normals, .normal, comps: 3),
+                                        source(lm.vertexColors, .color, comps: 4)],
+                              elements: [element])
+        let m = SCNMaterial()
+        m.lightingModel = .lambert
+        m.diffuse.contents = UIColor.white
+        m.isDoubleSided = true
+        geo.materials = [m]
+        return geo
     }
 
     /// Liniensegmente (je zwei Punkte) mit optionalen Vertex-Farben
