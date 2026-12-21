@@ -152,8 +152,15 @@ final class AppModel {
     /// Gibt einen Grund zurück, wenn nicht gedruckt werden soll.
     func checkBeforePrint() async -> String? {
         guard let p = printer else { return nil }
+        let toolRack = p.source == .ams && p.amsUnit == AMSTray.toolRackId
         if printerIsToolChanger {
-            return "Werkzeugwechsler wie der \(p.model.replacingOccurrences(of: "Bambu Lab ", with: "")) werden von Lamina noch nicht unterstützt. Der Druck wurde nicht gestartet, damit der Drucker nicht in der Vorbereitung hängen bleibt."
+            let name = p.model.replacingOccurrences(of: "Bambu Lab ", with: "")
+            guard p.experimentalToolChanger else {
+                return "Werkzeugwechsler wie der \(name) werden von Lamina noch nicht unterstützt. Der Druck wurde nicht gestartet, damit der Drucker nicht in der Vorbereitung hängen bleibt. (Zum Testen: Drucker-Tab → „P3C/H3C experimentell erlauben“.)"
+            }
+            guard toolRack else {
+                return "Beim \(name) bitte unter Profil → Filament „Vom Drucker lesen“ tippen und das PrintTool (T1–T7) auswählen. Der Druck wurde nicht gestartet."
+            }
         }
         guard let st = try? await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode) else {
             return nil // Prüfung nicht möglich: nicht blockieren
@@ -161,13 +168,14 @@ final class AppModel {
         printerTrays = st.trays.filter { !$0.isEmpty }
         printerTraysRaw = st.rawTrays
         if p.source == .external || st.trays.isEmpty { return nil }
-        if p.source == .ams && !(0...3).contains(p.amsUnit) {
+        if p.source == .ams && !(0...3).contains(p.amsUnit) && !toolRack {
             return "Das gewählte Fach liegt in einer Einheit, die Lamina noch nicht zuordnen kann. Der Druck wurde nicht gestartet."
         }
         let wanted: AMSTray? = p.source == .amsHT
             ? st.trays.first { $0.isHT && $0.amsId == (p.amsUnit >= 128 ? p.amsUnit : 128) }
             : st.trays.first { $0.amsId == p.amsUnit && $0.slot == p.amsSlot - 1 }
         let label = p.source == .amsHT ? "AMS HT"
+            : toolRack ? "T\(p.amsSlot)"
             : "\(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)"
         guard let t = wanted, !t.isEmpty else {
             let loaded = st.trays.filter { !$0.isEmpty && $0.isKnownUnit }.map(\.shortTitle).joined(separator: ", ")

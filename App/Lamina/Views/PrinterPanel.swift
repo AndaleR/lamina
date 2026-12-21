@@ -247,7 +247,18 @@ struct PrinterPanel: View {
             MenuRow(title: "Filamentquelle", selection: printer.source,
                     options: BambuPrinterConfig.FilamentSource.allCases, label: { $0.title })
             if p.source == .ams {
-                IntRow(title: "AMS-Fach", value: printer.amsSlot, range: 1...4)
+                if p.amsUnit == AMSTray.toolRackId {
+                    ValueRow(title: "Fach", value: "PrintTool \(p.amsSlot) (T\(p.amsSlot))")
+                } else {
+                    IntRow(title: "AMS-Fach", value: printer.amsSlot, range: 1...4)
+                }
+            }
+            let short = p.model.replacingOccurrences(of: "Bambu Lab ", with: "")
+            if short.hasPrefix("P3C") || short.hasPrefix("H3C") {
+                ToggleRow(title: "P3C/H3C experimentell erlauben", isOn: printer.experimentalToolChanger)
+                Text("Werkzeugwechsler sind noch nicht erprobt. Mit kleinem Testmodell drucken und beim Drucker bleiben; hängt die Vorbereitung länger als 5 Minuten, den Druck abbrechen.")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -349,7 +360,7 @@ struct SendToPrinterSheet: View {
                     case .confirm:
                         if let p = model.printer {
                             Card("Filament", symbol: "paintpalette.fill") {
-                                ValueRow(title: "Quelle", value: p.source == .ams ? "AMS \(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)" : p.source.title)
+                                ValueRow(title: "Quelle", value: p.source == .ams ? (p.amsUnit == AMSTray.toolRackId ? "PrintTool \(p.amsSlot)" : "AMS \(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)") : p.source.title)
                                 ValueRow(title: "Profil", value: model.settings.filamentTitle)
                             }
                         }
