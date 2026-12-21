@@ -87,6 +87,7 @@ extension ResolvedProfile {
             "filament_map": [String(ext + 1)],
             "initial_no_support_hotend": ["-1"],
             "most_used_physical_extruder_id": [physicalId], "curr_physical_extruder_id": [physicalId],
+            "enable_prime_tower": ["0"], // Lamina druckt keinen Reinigungsturm
             "spiral_mode": ["0"], "timelapse_type": ["0"], "has_timelapse_safe_pos": ["0"],
             "timelapse_inline_photo": ["0"], "timelapse_pos_x": ["0"], "timelapse_pos_y": ["0"],
             "farthest_point_timelapse_enabled": [machine("farthest_point_timelapse") ?? "0"],
@@ -115,6 +116,8 @@ extension ResolvedProfile {
         c.layerChange = layerChangeTemplate
         c.timeLapse = timeLapseTemplate
         c.filamentStart = filamentStartTemplate
+        // Werkzeugwechsler (P3C, H3C): Bambu Studio ordnet das virtuelle Werkzeug 0 automatisch zu
+        if machine("handle_hotend_as_extruder") == "1" { c.filamentStart += "\n;VT0 H-1" }
         c.filamentEnd = filamentEndTemplate
         c.machineLimits = machineLimitsGcode
         c.spaghettiDetector = model.hasSpaghettiDetector

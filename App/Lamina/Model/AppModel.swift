@@ -139,6 +139,44 @@ final class AppModel {
     var filamentSyncBusy = false
     /// Fächer, die der Drucker zuletzt gemeldet hat
     var printerTrays: [AMSTray] = []
+    /// Rohdaten der Fächer vom letzten Auslesen
+    var printerTraysRaw = ""
+
+    /// Werkzeugwechsler, deren Filamentzuordnung Lamina noch nicht kennt
+    var printerIsToolChanger: Bool {
+        let m = (printer?.model ?? settings.printerModel).replacingOccurrences(of: "Bambu Lab ", with: "")
+        return m.hasPrefix("P3C") || m.hasPrefix("H3C")
+    }
+
+    /// Prüft vor dem Druckstart, ob die Filamentquelle zum Drucker passt.
+    /// Gibt einen Grund zurück, wenn nicht gedruckt werden soll.
+    func checkBeforePrint() async -> String? {
+        guard let p = printer else { return nil }
+        if printerIsToolChanger {
+            return "Werkzeugwechsler wie der \(p.model.replacingOccurrences(of: "Bambu Lab ", with: "")) werden von Lamina noch nicht unterstützt. Der Druck wurde nicht gestartet, damit der Drucker nicht in der Vorbereitung hängen bleibt."
+        }
+        guard let st = try? await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode) else {
+            return nil // Prüfung nicht möglich: nicht blockieren
+        }
+        printerTrays = st.trays.filter { !$0.isEmpty }
+        printerTraysRaw = st.rawTrays
+        if p.source == .external || st.trays.isEmpty { return nil }
+        if p.source == .ams && !(0...3).contains(p.amsUnit) {
+            return "Das gewählte Fach liegt in einer Einheit, die Lamina noch nicht zuordnen kann. Der Druck wurde nicht gestartet."
+        }
+        let wanted: AMSTray? = p.source == .amsHT
+            ? st.trays.first { $0.isHT && $0.amsId == (p.amsUnit >= 128 ? p.amsUnit : 128) }
+            : st.trays.first { $0.amsId == p.amsUnit && $0.slot == p.amsSlot - 1 }
+        let label = p.source == .amsHT ? "AMS HT"
+            : "\(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)"
+        guard let t = wanted, !t.isEmpty else {
+            let loaded = st.trays.filter { !$0.isEmpty && $0.isKnownUnit }.map(\.shortTitle).joined(separator: ", ")
+            return "Im gewählten Fach \(label) meldet der Drucker kein Filament." +
+                (loaded.isEmpty ? "" : " Eingelegt: \(loaded).") +
+                " Bitte unter Profil → Filament das richtige Fach antippen. Der Druck wurde nicht gestartet."
+        }
+        return nil
+    }
 
     /// Liest die Filamentfächer (Material und Farbe) vom Drucker
     func refreshTrays(silent: Bool = false) async {
@@ -152,6 +190,7 @@ final class AppModel {
         do {
             let st = try await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode)
             printerTrays = st.trays.filter { !$0.isEmpty }
+            printerTraysRaw = st.rawTrays
             if printerTrays.isEmpty { filamentSyncMessage = "Der Drucker meldet kein eingelegtes Filament." }
         } catch {
             if !silent { filamentSyncMessage = error.localizedDescription }
@@ -200,6 +239,13 @@ final class AppModel {
         diagnosticLines = []
         await BambuDiagnostics.run(config: p, accessCode: accessCode) { line in
             Task { @MainActor in self.diagnosticLines.append(line) }
+        }
+        // Fach-Rohdaten (z. B. für neue Druckermodelle)
+        if let st = try? await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode) {
+            printerTraysRaw = st.rawTrays
+            let list = st.trays.map { "\($0.shortTitle)=\($0.amsId)/\($0.slot) \($0.type)" }.joined(separator: ", ")
+            diagnosticLines.append(.init(ok: nil, text: "Fächer: " + (list.isEmpty ? "keine" : list)))
+            if !st.rawTrays.isEmpty { diagnosticLines.append(.init(ok: nil, text: "Rohdaten: " + st.rawTrays)) }
         }
         try? await Task.sleep(for: .milliseconds(200))
         diagnosing = false

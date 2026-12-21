@@ -398,6 +398,11 @@ struct SendToPrinterSheet: View {
         guard let r = model.result, let printer = model.printer else { return }
         phase = .sending
         progress = 0
+        if let reason = await model.checkBeforePrint() {
+            message = reason
+            phase = .failed
+            return
+        }
         do {
             var o = SliceResult.PackageOptions(settings: model.settings)
             o.objectName = model.objects.count == 1 ? model.objects[0].name : "Druckplatte"

@@ -134,6 +134,8 @@ public struct AMSTray: Sendable, Identifiable {
     public var isExternal: Bool { amsId >= 254 }
     public var isHT: Bool { amsId >= 128 && amsId < 254 }
     public var isEmpty: Bool { colorHex == nil && type.isEmpty }
+    /// Einheit, die Lamina zuordnen kann (AMS 0–3 mit 4 Fächern, AMS HT, externe Spule)
+    public var isKnownUnit: Bool { isExternal || isHT || ((0...3).contains(amsId) && (0...3).contains(slot)) }
     public var title: String {
         if isExternal { return "Externe Spule" }
         if isHT { return "AMS HT" }
@@ -143,7 +145,8 @@ public struct AMSTray: Sendable, Identifiable {
     public var shortTitle: String {
         if isExternal { return "Ext" }
         if isHT { return amsId == 128 ? "HT" : "HT\(amsId - 127)" }
-        let letter = String(UnicodeScalar(UInt8(65 + max(0, min(25, amsId)))))
+        guard isKnownUnit else { return "ID \(amsId)·\(slot)" }
+        let letter = String(UnicodeScalar(UInt8(65 + amsId)))
         return "\(letter)\(slot + 1)"
     }
     /// Materialname, z. B. „PLA Basic“, sonst der Typ
@@ -158,6 +161,8 @@ public struct PrinterStatus: Sendable {
     public let remainingMinutes: Int?
     public let jobName: String?
     public var trays: [AMSTray] = []
+    /// Rohdaten der Filamentfächer (für Diagnose)
+    public var rawTrays: String = ""
 
     public var isBusy: Bool { ["RUNNING", "PREPARE", "PAUSE", "SLICING"].contains(state.uppercased()) }
 
@@ -341,7 +346,16 @@ public enum BambuLANClient {
                              percent: num("mc_percent").map { Int($0) },
                              remainingMinutes: num("mc_remaining_time").map { Int($0) },
                              jobName: p["subtask_name"] as? String,
-                             trays: parseTrays(p))
+                             trays: parseTrays(p), rawTrays: rawTrayJSON(p))
+    }
+
+    /// Fach- und Werkzeugdaten des Berichts als JSON (ams, vt_tray, vir_slot, device)
+    static func rawTrayJSON(_ p: [String: Any]) -> String {
+        var sub: [String: Any] = [:]
+        for k in ["ams", "vt_tray", "vir_slot", "device"] { if let v = p[k] { sub[k] = v } }
+        guard !sub.isEmpty,
+              let d = try? JSONSerialization.data(withJSONObject: sub, options: [.sortedKeys]) else { return "" }
+        return String(decoding: d, as: UTF8.self)
     }
 
     /// Filamentfächer aus dem pushall-Bericht (print.ams.ams[].tray[] und print.vt_tray)
