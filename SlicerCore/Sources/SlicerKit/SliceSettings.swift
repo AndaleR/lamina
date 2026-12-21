@@ -77,6 +77,10 @@ public struct SliceSettings: Codable, Equatable, Sendable {
     public var speedSparseInfill = 270.0, speedSolidInfill = 250.0
     public var speedSupport = 150.0, speedFirstLayer = 50.0, speedTravel = 500.0
 
+    // Beschleunigungen (mm/s², 0 = Standardwert)
+    public var accelDefault = 10000.0, accelOuterWall = 5000.0, accelInnerWall = 0.0
+    public var accelSparseInfill = 0.0, accelTravel = 10000.0, accelFirstLayer = 500.0
+
     // Retraction
     public var retractLength = 0.8, retractSpeed = 30.0, retractMinTravel = 1.0, zHop = 0.4
     public var wipeDistance = 2.0
@@ -138,6 +142,9 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.speedSolidInfill = d(.speedSolidInfill, s.speedSolidInfill)
         s.speedSupport = d(.speedSupport, s.speedSupport); s.speedFirstLayer = d(.speedFirstLayer, s.speedFirstLayer)
         s.speedTravel = d(.speedTravel, s.speedTravel)
+        s.accelDefault = d(.accelDefault, s.accelDefault); s.accelOuterWall = d(.accelOuterWall, s.accelOuterWall)
+        s.accelInnerWall = d(.accelInnerWall, s.accelInnerWall); s.accelSparseInfill = d(.accelSparseInfill, s.accelSparseInfill)
+        s.accelTravel = d(.accelTravel, s.accelTravel); s.accelFirstLayer = d(.accelFirstLayer, s.accelFirstLayer)
         s.retractLength = d(.retractLength, s.retractLength); s.retractSpeed = d(.retractSpeed, s.retractSpeed)
         s.retractMinTravel = d(.retractMinTravel, s.retractMinTravel); s.zHop = d(.zHop, s.zHop)
         s.wipeDistance = d(.wipeDistance, s.wipeDistance)
@@ -243,6 +250,18 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         speedSupport = r.processDouble("support_speed") ?? speedSupport
         speedFirstLayer = r.processDouble("initial_layer_speed") ?? speedFirstLayer
         speedTravel = r.processDouble("travel_speed") ?? speedTravel
+        // Beschleunigungen; Prozentwerte beziehen sich auf die Standardbeschleunigung
+        accelDefault = r.processDouble("default_acceleration") ?? accelDefault
+        func accel(_ key: String, _ cur: Double) -> Double {
+            guard let raw = r.process(key) else { return cur }
+            let v = parseNumber(raw) ?? cur
+            return raw.trimmingCharacters(in: .whitespaces).hasSuffix("%") ? accelDefault * v / 100 : v
+        }
+        accelOuterWall = accel("outer_wall_acceleration", accelOuterWall)
+        accelInnerWall = accel("inner_wall_acceleration", accelInnerWall)
+        accelSparseInfill = accel("sparse_infill_acceleration", accelSparseInfill)
+        accelTravel = accel("travel_acceleration", accelTravel)
+        accelFirstLayer = accel("initial_layer_acceleration", accelFirstLayer)
         supportThresholdAngle = r.processDouble("support_threshold_angle").flatMap { $0 > 0 ? $0 : nil } ?? supportThresholdAngle
         supportXYDistance = r.processDouble("support_object_xy_distance") ?? supportXYDistance
         if let z = r.processDouble("support_top_z_distance"), layerHeight > 0 {
@@ -323,6 +342,8 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.speed_outer_wall = speedOuterWall; s.speed_inner_wall = speedInnerWall
         s.speed_sparse_infill = speedSparseInfill; s.speed_solid_infill = speedSolidInfill
         s.speed_support = speedSupport; s.speed_first_layer = speedFirstLayer; s.speed_travel = speedTravel
+        s.accel_default = accelDefault; s.accel_outer_wall = accelOuterWall; s.accel_inner_wall = accelInnerWall
+        s.accel_sparse_infill = accelSparseInfill; s.accel_travel = accelTravel; s.accel_first_layer = accelFirstLayer
         s.max_volumetric_speed = maxVolumetricSpeed
         s.retract_length = retractLength; s.retract_speed = retractSpeed
         s.retract_min_travel = retractMinTravel; s.z_hop = zHop

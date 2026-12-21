@@ -88,6 +88,10 @@ typedef struct sl_settings {
     double speed_support, speed_first_layer, speed_travel;
     double max_volumetric_speed;
 
+    // Beschleunigungen (mm/s², 0 = kein M204 ausgeben)
+    double accel_default, accel_outer_wall, accel_inner_wall;
+    double accel_sparse_infill, accel_travel, accel_first_layer;
+
     // Retraction
     double retract_length, retract_speed, retract_min_travel, z_hop;
     double wipe_distance;       // mm: beim Rückzug über die letzte Linie zurückfahren (0 = aus)

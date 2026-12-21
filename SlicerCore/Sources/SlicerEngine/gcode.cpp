@@ -130,6 +130,13 @@ public:
     }
     void resetFeed() { f_ = -1; }
 
+    // Beschleunigung setzen (nur bei Änderung, wie Bambu Studio)
+    void setAccel(double a) {
+        if (a <= 0 || std::fabs(a - accel_) < 0.5) return;
+        line("M204 S" + fmt("%.0f", a));
+        accel_ = a;
+    }
+
     double ePerMM(double w, double h) const {
         // Rechteck mit halbrunden Enden (Slic3r-Modell)
         const double area = std::max(0.0, w - h) * h + kPi * h * h * 0.25;
@@ -141,7 +148,7 @@ private:
     const sl_settings& s_;
     bool dry_;
     double filamentArea_ = 1;
-    double x_ = 0, y_ = 0, z_ = 0, f_ = -1;
+    double x_ = 0, y_ = 0, z_ = 0, f_ = -1, accel_ = -1;
     bool retracted_ = false;
     std::vector<std::pair<double, double>> trail_; // zuletzt extrudierte Punkte
 };
@@ -157,6 +164,23 @@ double nominalSpeed(int type, const sl_settings& s) {
         case SL_PATH_SKIRT_BRIM: return s.speed_first_layer;
         default: return s.speed_inner_wall;
     }
+}
+
+// Beschleunigung je Linientyp (0 in Teilwerten = Standardwert)
+double featureAccel(int type, size_t li, const sl_settings& s) {
+    if (li == 0 && s.accel_first_layer > 0) return s.accel_first_layer;
+    auto or_ = [&](double v) { return v > 0 ? v : s.accel_default; };
+    switch (type) {
+        case SL_PATH_OUTER_WALL: return or_(s.accel_outer_wall);
+        case SL_PATH_INNER_WALL: return or_(s.accel_inner_wall);
+        case SL_PATH_SPARSE_INFILL: return or_(s.accel_sparse_infill);
+        default: return s.accel_default;
+    }
+}
+
+double travelAccel(size_t li, const sl_settings& s) {
+    if (li == 0 && s.accel_first_layer > 0) return s.accel_first_layer;
+    return s.accel_travel > 0 ? s.accel_travel : s.accel_default;
 }
 
 // Lüfterwert (0…255) einer Schicht nach Bambu-Art: min bei langen, max bei kurzen Schichten
@@ -258,7 +282,9 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
                 em.line("; LINE_WIDTH: " + formatNumber(L.w));
                 lastType = tp.type;
             }
+            em.setAccel(travelAccel(li, s));
             em.travelTo(toMM(tp.pts[0].x), toMM(tp.pts[0].y), L.z);
+            em.setAccel(featureAccel(tp.type, li, s));
             for (size_t k = 1; k < tp.pts.size(); ++k)
                 em.extrudeTo(toMM(tp.pts[k].x), toMM(tp.pts[k].y), ePerMM, speed);
             if (tp.closed)

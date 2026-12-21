@@ -75,6 +75,8 @@ extern "C" void sl_settings_default(sl_settings* s) {
     s->speed_sparse_infill = 270; s->speed_solid_infill = 250;
     s->speed_support = 150; s->speed_first_layer = 50; s->speed_travel = 500;
     s->max_volumetric_speed = 21;
+    s->accel_default = 10000; s->accel_outer_wall = 5000; s->accel_inner_wall = 0;
+    s->accel_sparse_infill = 0; s->accel_travel = 10000; s->accel_first_layer = 500;
     s->retract_length = 0.8; s->retract_speed = 30; s->retract_min_travel = 1.0; s->z_hop = 0.4;
     s->wipe_distance = 2.0;
     s->flow_ratio = 0.98;
