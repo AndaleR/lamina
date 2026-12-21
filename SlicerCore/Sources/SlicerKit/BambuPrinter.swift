@@ -58,7 +58,8 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
     public var storagePath = StoragePath.root
     public var source = FilamentSource.amsHT
     public var amsSlot = 1            // 1…4
-    public var amsUnit = 0            // AMS-ID: 0–3 AMS, 128+ AMS HT
+    public var amsUnit = 0            // AMS-ID: 0–3 AMS, 128+ AMS HT, 33 Werkzeugablage P3C/H3C
+    public var experimentalToolChanger = false
     public var bedLeveling = true
     public var timelapse = false
 
@@ -97,6 +98,7 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
         source = (try? c.decode(FilamentSource.self, forKey: .source)) ?? .amsHT
         amsSlot = (try? c.decode(Int.self, forKey: .amsSlot)) ?? 1
         amsUnit = (try? c.decode(Int.self, forKey: .amsUnit)) ?? 0
+        experimentalToolChanger = (try? c.decode(Bool.self, forKey: .experimentalToolChanger)) ?? false
         bedLeveling = (try? c.decode(Bool.self, forKey: .bedLeveling)) ?? true
         timelapse = (try? c.decode(Bool.self, forKey: .timelapse)) ?? false
     }
@@ -109,6 +111,12 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
             let id = amsUnit >= 128 ? amsUnit : 128
             return (true, [id], [["ams_id": id, "slot_id": 0]])
         case .ams:
+            if amsUnit == AMSTray.toolRackId {
+                // P3C/H3C (experimentell): Werkzeugablage mit 7 Fächern, der Drucker meldet
+                // das aktive Fach ohne Einheit, daher hier die reine Fachnummer
+                let slot = max(0, min(15, amsSlot - 1))
+                return (true, [slot], [["ams_id": amsUnit, "slot_id": slot]])
+            }
             let unit = max(0, min(3, amsUnit < 128 ? amsUnit : 0))
             let slot = max(0, min(3, amsSlot - 1))
             return (true, [unit * 4 + slot], [["ams_id": unit, "slot_id": slot]])
@@ -134,17 +142,24 @@ public struct AMSTray: Sendable, Identifiable {
     public var isExternal: Bool { amsId >= 254 }
     public var isHT: Bool { amsId >= 128 && amsId < 254 }
     public var isEmpty: Bool { colorHex == nil && type.isEmpty }
-    /// Einheit, die Lamina zuordnen kann (AMS 0–3 mit 4 Fächern, AMS HT, externe Spule)
-    public var isKnownUnit: Bool { isExternal || isHT || ((0...3).contains(amsId) && (0...3).contains(slot)) }
+    /// Werkzeugablage der Werkzeugwechsler P3C/H3C (meldet sich als Einheit 33)
+    public static let toolRackId = 33
+    public var isToolRack: Bool { amsId == Self.toolRackId }
+    /// Einheit, die Lamina zuordnen kann (AMS 0–3 mit 4 Fächern, AMS HT, externe Spule, Werkzeugablage)
+    public var isKnownUnit: Bool {
+        isExternal || isHT || isToolRack || ((0...3).contains(amsId) && (0...3).contains(slot))
+    }
     public var title: String {
         if isExternal { return "Externe Spule" }
         if isHT { return "AMS HT" }
+        if isToolRack { return "PrintTool \(slot + 1)" }
         return "AMS \(amsId + 1) · Fach \(slot + 1)"
     }
     /// Kurzbezeichnung wie in Bambu Studio: A1…A4, B1…, HT, Ext
     public var shortTitle: String {
         if isExternal { return "Ext" }
         if isHT { return amsId == 128 ? "HT" : "HT\(amsId - 127)" }
+        if isToolRack { return "T\(slot + 1)" }
         guard isKnownUnit else { return "ID \(amsId)·\(slot)" }
         let letter = String(UnicodeScalar(UInt8(65 + amsId)))
         return "\(letter)\(slot + 1)"
