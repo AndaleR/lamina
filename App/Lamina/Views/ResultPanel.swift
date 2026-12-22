@@ -10,16 +10,16 @@ struct ResultPanel: View {
         VStack(spacing: 12) {
             if let r = model.result {
                 summary(r)
-                actions
                 if !r.warnings.isEmpty {
                     Card("Hinweise", symbol: "exclamationmark.bubble") {
                         ForEach(r.warnings, id: \.self) { Notice(text: $0) }
                     }
                 }
                 legend
+                lineTypes
             } else {
                 Card {
-                    EmptyState(symbol: "square.3.layers.3d.down.right", title: "Noch nicht gesliced",
+                    EmptyState(symbol: "square.3.layers.3d.down.right", title: "Noch nicht geslict",
                                text: "Lege Objekte auf die Platte und tippe oben auf „Slicen“.")
                 }
             }
@@ -42,8 +42,8 @@ struct ResultPanel: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             HStack(spacing: 8) {
-                StatTile(value: String(format: "%.0f g", r.filamentGrams), label: "Filament", symbol: "scalemass")
-                StatTile(value: String(format: "%.2f m", r.filamentMeters), label: "Länge", symbol: "ruler")
+                StatTile(value: "\(r.filamentGrams.formatted(.number.precision(.fractionLength(0)))) g", label: "Filament", symbol: "scalemass.fill")
+                StatTile(value: "\(r.filamentMeters.formatted(.number.precision(.fractionLength(1)))) m", label: "Länge", symbol: "ruler.fill")
                 StatTile(value: "\(r.layerCount)", label: "Schichten", symbol: "square.3.layers.3d")
             }
             FilamentUseRows(result: r)
@@ -51,47 +51,21 @@ struct ResultPanel: View {
                 Notice(text: "Jeder Farbwechsel spült Filament. Einfarbige Objekte einzeln nacheinander zu drucken spart hier viel Material und Zeit.",
                        symbol: "leaf", tint: Theme.info)
             }
-            ValueRow(title: "Drucker", value: "\(model.settings.printerModelInfo?.shortName ?? "") · \(model.settings.nozzle) mm")
-            ValueRow(title: "G-Code", value: ByteCountFormatter.string(fromByteCount: Int64(r.gcode.count), countStyle: .file))
-        }
-    }
-
-    private var actions: some View {
-        Card {
-            Button { sending = true } label: {
-                Label("An \(model.printer?.name ?? "Drucker") senden", systemImage: "paperplane.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(model.resultIsStale || !model.printerReady)
-
-            Button { exporting = true } label: {
-                Label("G-Code exportieren", systemImage: "square.and.arrow.up")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(model.resultIsStale)
-
-            if !model.printerReady {
-                Text("Zum direkten Drucken zuerst im Reiter „Drucker“ die Verbindung einrichten.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-            } else if let p = model.printer {
-                Label(p.connection.title, systemImage: p.connection.symbol)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-            }
         }
     }
 
     private var legend: some View {
         Card("Anzeige") {
-            ToggleRow(title: "Nur aktuelle Schicht", isOn: $model.onlyCurrentLayer)
             ToggleRow(title: "Modelle einblenden", isOn: $model.showModelsInPreview)
             if model.result?.plan.isMulti ?? false {
                 ToggleRow(title: "Nach Filament einfärben", isOn: $model.previewByFilament)
             }
-            RowDivider()
+        }
+    }
+
+    private var lineTypes: some View {
+        Disclosure("Linientypen", symbol: "line.3.horizontal.decrease",
+                   summary: model.hiddenKinds.isEmpty ? nil : "\(model.hiddenKinds.count) ausgeblendet") {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(PathKind.allCases, id: \.self) { kind in
                     let visible = !model.hiddenKinds.contains(kind)
@@ -138,12 +112,12 @@ struct FilamentUseRows: View {
                 FilamentSwatch(hex: u.settings.filamentColor, size: 16)
                 Text(u.settings.filamentTitle).font(.subheadline.weight(.medium)).lineLimit(1)
                 Spacer()
-                Text(String(format: "%.1f g", result.usedGrams.indices.contains(i) ? result.usedGrams[i] : 0))
+                Text("\((result.usedGrams.indices.contains(i) ? result.usedGrams[i] : 0).formatted(.number.precision(.fractionLength(1)))) g")
                     .font(.subheadline).monospacedDigit().foregroundStyle(Theme.textSecondary)
             }
         }
         if result.plan.isMulti {
-            ValueRow(title: "Farbwechsel", value: String(format: "%d (%.1f g gespült)", result.filamentChanges, result.flushGrams))
+            ValueRow(title: "Farbwechsel", value: result.flushGrams < 0.05 ? "\(result.filamentChanges)" : "\(result.filamentChanges), \(result.flushGrams.formatted(.number.precision(.fractionLength(1)))) g gespült")
         }
     }
 }

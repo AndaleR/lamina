@@ -346,7 +346,7 @@ struct SendToPrinterSheet: View {
                             ValueRow(title: "Weg", value: p.connection.title)
                         }
                         if p.model != model.settings.printerModel {
-                            Notice(text: "Gesliced wurde für \(model.settings.printerModelInfo?.shortName ?? model.settings.printerModel), gesendet wird an ein \(p.shortModel). Bitte das Profil anpassen und neu slicen.",
+                            Notice(text: "Geslict wurde für \(model.settings.printerModelInfo?.shortName ?? model.settings.printerModel), gesendet wird an ein \(p.shortModel). Bitte das Profil anpassen und neu slicen.",
                                    tint: Theme.danger)
                         }
                     }

@@ -85,6 +85,24 @@ extension AppModel {
     /// Anderes Profil für ein benutztes Filament
     func changeProfile(filament i: Int, to c: FilamentChoice) { _ = replace(i, with: .profile(c)) }
 
+    /// Gleicht die benutzten Filamente mit den eingelegten Spulen ab (Farbe, Material, Düse)
+    func syncWithTrays() {
+        let known = printerTrays.filter { $0.isKnownUnit }
+        guard !known.isEmpty else { return }
+        for i in 0..<filamentCount {
+            guard let r = trayRef(ofFilament: i) else { continue }
+            if let t = known.first(where: { $0.ref == r }) {
+                let s = settings.withFilament(i)
+                let sameNozzle = nozzle(of: t) == nil || nozzle(of: t) == s.resolvedProfile?.extruder
+                let sameType = t.type.isEmpty || t.type.uppercased() == s.filamentType.uppercased()
+                let sameColor = t.colorHex == nil || t.colorHex == filamentColor(i)
+                if !(sameNozzle && sameType && sameColor) { _ = replace(i, with: .tray(t)) }
+            } else if i == 0, let t = known.first(where: { !$0.isExternal }) {
+                _ = replace(0, with: .tray(t))
+            }
+        }
+    }
+
     // MARK: Intern
 
     private func existing(_ pick: FilamentPick) -> Int? {

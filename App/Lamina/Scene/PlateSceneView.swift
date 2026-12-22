@@ -30,6 +30,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     private let bedNode = SCNNode()
     private let objectsRoot = SCNNode()
     private let pathsRoot = SCNNode()
+    private let ring = SCNNode()
     private let cameraNode = SCNNode()
     private let keyLight = SCNNode()
 
@@ -45,6 +46,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var lastBed = SIMD4<Double>(0, 0, 0, -1)
     private var lastCameraToken = -1
     private var cameraPlaced = false
+    private var ringRadius: CGFloat = 0
 
     private var pan: UIPanGestureRecognizer!
     private var dragOffset = SIMD2<Double>(0, 0)
@@ -56,8 +58,10 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     func setup(view v: SCNView) {
         view = v
         v.scene = scene
-        v.backgroundColor = UIColor(red: 0.047, green: 0.055, blue: 0.071, alpha: 1)
-        scene.background.contents = SceneCoordinator.backdrop()
+        // Durchsichtig: der Hintergrund liegt hinter der ganzen App
+        v.backgroundColor = .clear
+        v.isOpaque = false
+        scene.background.contents = UIColor.clear
         scene.lightingEnvironment.contents = SceneCoordinator.backdrop()
         scene.lightingEnvironment.intensity = 1.6
         v.antialiasingMode = .multisampling4X
@@ -70,6 +74,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         world.addChildNode(bedNode)
         world.addChildNode(objectsRoot)
         world.addChildNode(pathsRoot)
+        world.addChildNode(ring)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
@@ -84,11 +89,14 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         key.intensity = 1700
         key.color = UIColor(red: 1.0, green: 0.97, blue: 0.92, alpha: 1)
         key.castsShadow = true
-        key.shadowMode = .deferred
+        key.shadowMode = .forward
         key.shadowRadius = 8
         key.shadowSampleCount = 12
-        key.shadowColor = UIColor(white: 0, alpha: 0.45)
-        key.automaticallyAdjustsShadowProjection = true
+        key.shadowColor = UIColor(white: 0, alpha: 0.55)
+        key.shadowMapSize = CGSize(width: 2048, height: 2048)
+        key.zNear = 1
+        key.zFar = 1500
+        key.automaticallyAdjustsShadowProjection = false
         keyLight.light = key
         keyLight.eulerAngles = SCNVector3(-1.05, 0.55, 0)
         scene.rootNode.addChildNode(keyLight)
@@ -133,21 +141,23 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             let y0 = lo.map(\.y).min() ?? 0, y1 = hi.map(\.y).max() ?? 0
             let z1 = hi.map(\.z).max() ?? 0
             center = SCNVector3(Float(x0 + x1) / 2, Float(z1) * 0.4, -Float(y0 + y1) / 2)
-            distance = min(max(bx, by) * 1.3, max(95, Float(max(x1 - x0, y1 - y0, z1)) * 1.9 + 40))
+            distance = min(max(bx, by) * 1.3, max(150, Float(max(x1 - x0, y1 - y0, z1)) * 1.8 + 90))
         }
         let first = !cameraPlaced
         cameraPlaced = true
         // Beim ersten Mal aus der Ferne heranfahren, sonst weich überblenden
-        if first {
-            cameraNode.position = SCNVector3(center.x + distance * 0.8, center.y + distance * 1.6, center.z + distance * 1.7)
-            cameraNode.look(at: center)
+        func pose(_ p: SCNVector3) -> simd_float4x4 {
+            let n = SCNNode()
+            n.position = p
+            n.look(at: center)
+            return n.simdTransform
         }
+        if first { cameraNode.simdTransform = pose(SCNVector3(center.x, center.y + distance * 1.5, center.z + distance * 1.6)) }
         view?.pointOfView = cameraNode
         SCNTransaction.begin()
         SCNTransaction.animationDuration = first ? 1.1 : 0.7
         SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cameraNode.position = SCNVector3(center.x, center.y + distance * 0.72, center.z + distance)
-        cameraNode.look(at: center)
+        cameraNode.simdTransform = pose(SCNVector3(center.x, center.y + distance * 0.72, center.z + distance))
         SCNTransaction.commit()
         view?.defaultCameraController.interactionMode = .orbitTurntable
         view?.defaultCameraController.inertiaEnabled = true
@@ -198,9 +208,9 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             y += 10
         }
         bedNode.addChildNode(SCNNode(geometry: SceneCoordinator.lineGeometry(
-            points: minor, colors: nil, color: UIColor(white: 1, alpha: 0.07))))
+            points: minor, colors: nil, color: UIColor(white: 1, alpha: 0.10))))
         bedNode.addChildNode(SCNNode(geometry: SceneCoordinator.lineGeometry(
-            points: major, colors: nil, color: UIColor(white: 1, alpha: 0.16))))
+            points: major, colors: nil, color: UIColor(white: 1, alpha: 0.26))))
 
         // Bauraum als feiner Rahmen
         let c: [SIMD3<Float>] = [
@@ -222,12 +232,15 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
 
         // Schattenbereich an das Bett anpassen
         keyLight.light?.orthographicScale = CGFloat(max(bx, by) * 0.75)
-        keyLight.position = SCNVector3(ox + bx / 2, max(bx, by), -(oy + by / 2))
+        // entlang der Lichtrichtung zurückversetzt, damit die Platte im Schattenbereich liegt
+        let f = keyLight.simdWorldFront
+        let mid = SIMD3<Float>(ox + bx / 2, 0, -(oy + by / 2))
+        keyLight.simdPosition = mid - f * 600
     }
 
     nonisolated static func plateColor(_ bed: BedType) -> UIColor {
         switch bed {
-        case .texturedPEI: return UIColor(red: 0.24, green: 0.2, blue: 0.14, alpha: 1)
+        case .texturedPEI: return UIColor(red: 0.135, green: 0.13, blue: 0.125, alpha: 1)
         case .highTemp: return UIColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 1)
         case .cool, .superTack: return UIColor(red: 0.16, green: 0.17, blue: 0.2, alpha: 1)
         case .engineering: return UIColor(red: 0.2, green: 0.2, blue: 0.21, alpha: 1)
@@ -280,6 +293,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         }
 
         syncObjects()
+        syncRing()
         syncPreview()
     }
 
@@ -346,8 +360,14 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     /// Färbt das Modell oberhalb der Farbwechsel um (bis zu vier Wechsel)
     nonisolated static let heightColors = """
     #pragma arguments
-    float z1; float z2; float z3; float z4;
-    float3 k1; float3 k2; float3 k3; float3 k4;
+    float z1;
+    float z2;
+    float z3;
+    float z4;
+    float3 k1;
+    float3 k2;
+    float3 k3;
+    float3 k4;
     #pragma body
     float hh = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).y;
     if (hh >= z1) { _surface.diffuse.rgb = k1; }
@@ -355,6 +375,9 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     if (hh >= z3) { _surface.diffuse.rgb = k3; }
     if (hh >= z4) { _surface.diffuse.rgb = k4; }
     """
+
+    /// sRGB nach linear, wie es der Shader und Eckpunktfarben erwarten
+    nonisolated static func linear(_ v: CGFloat) -> Float { Float(v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)) }
 
     private func applyHeightColors(_ mat: SCNMaterial?, active: Bool) {
         let changes = active ? Array(model.colorChanges.sorted { $0.z < $1.z }.suffix(4)) : []
@@ -365,11 +388,33 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             if on {
                 var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
                 SceneCoordinator.displayColor(hex: model.filamentColor(changes[i].filament)).getRed(&r, green: &g, blue: &b, alpha: &a)
-                func linear(_ v: CGFloat) -> Float { Float(v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)) }
-                c = SCNVector3(linear(r), linear(g), linear(b))
+                c = SCNVector3(SceneCoordinator.linear(r), SceneCoordinator.linear(g), SceneCoordinator.linear(b))
             }
             mat?.setValue(NSValue(scnVector3: c), forKey: "k\(i + 1)")
         }
+    }
+
+    /// Ring auf der Platte um das ausgewählte Objekt
+    private func syncRing() {
+        guard model.mode == .prepare, let o = model.selected else {
+            ring.isHidden = true
+            return
+        }
+        ring.isHidden = false
+        let r = CGFloat(hypot(o.size.x, o.size.y) / 2 * 0.86 + 5)
+        if abs(ringRadius - r) > 0.05 {
+            ringRadius = r
+            let g = SCNTube(innerRadius: r - 1.1, outerRadius: r, height: 0.3)
+            g.radialSegmentCount = 96
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = UIColor(red: 1, green: 0.52, blue: 0.15, alpha: 1)
+            g.materials = [m]
+            ring.geometry = g
+            ring.eulerAngles.x = .pi / 2
+            ring.castsShadow = false
+        }
+        ring.position = SCNVector3(o.position.x, o.position.y, 0.25)
     }
 
     private func syncPreview() {
@@ -413,7 +458,9 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         let filamentColors: [SIMD4<Float>]? = builtByFilament ? result.plan.used.map { u in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             SceneCoordinator.displayColor(hex: u.settings.filamentColor).getRed(&r, green: &g, blue: &b, alpha: &a)
-            return SIMD4(Float(r), Float(g), Float(b), 1)
+            // etwas heller, weil die Stränge sich gegenseitig abdunkeln
+            let c = SIMD3(SceneCoordinator.linear(r), SceneCoordinator.linear(g), SceneCoordinator.linear(b)) * 1.7
+            return SIMD4(min(1, c.x), min(1, c.y), min(1, c.z), 1)
         } : nil
         buildTask = Task { [weak self] in
             let batch = 12
