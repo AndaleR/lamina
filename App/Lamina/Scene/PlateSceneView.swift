@@ -459,8 +459,10 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             SceneCoordinator.displayColor(hex: u.settings.filamentColor).getRed(&r, green: &g, blue: &b, alpha: &a)
             // etwas heller, weil die Stränge sich gegenseitig abdunkeln
-            let c = SIMD3(SceneCoordinator.linear(r), SceneCoordinator.linear(g), SceneCoordinator.linear(b)) * 1.7
-            return SIMD4(min(1, c.x), min(1, c.y), min(1, c.z), 1)
+            var c = SIMD3(SceneCoordinator.linear(r), SceneCoordinator.linear(g), SceneCoordinator.linear(b)) * 1.7
+            // gemeinsam begrenzen, sonst verschiebt sich der Farbton (Gelb wurde grünlich)
+            c /= max(1, c.max())
+            return SIMD4(c.x, c.y, c.z, 1)
         } : nil
         buildTask = Task { [weak self] in
             let batch = 12
