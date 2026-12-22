@@ -31,6 +31,15 @@ struct StartScreen: View {
                 } art: { LayeredBall().frame(width: 74, height: 74) }
             }
 
+            if model.history.canUndo {
+                // Nach „Platte leeren“ oder dem Entfernen des letzten Objekts
+                Button { withAnimation(.smooth) { model.history.undo() } } label: {
+                    Label("Rückgängig", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                .keyboardShortcut("z", modifiers: .command)
+            }
+
             if !model.recentFiles.isEmpty {
                 VStack(spacing: 10) {
                     Text("Zuletzt geöffnet").font(.subheadline).foregroundStyle(Theme.textSecondary)

@@ -9,6 +9,8 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 - STL- und 3MF-Import (auch mehrteilige Bambu-Studio-Projekte mit Platten)
 - Mehrere Objekte: verschieben (Zahlen oder Finger), drehen, skalieren, duplizieren, automatisch anordnen
 - Slicen auf allen CPU-Kernen, Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim, Rückzug mit Wischen und Z-Hop
+- Brücken und Überhänge mit eigener Richtung, Geschwindigkeit und Kühlung nach Profil, Elefantenfuß-Ausgleich
+- Rückgängig/Wiederholen, Fläche antippen und auflegen
 - **Alle Bambu-Lab-Drucker** (A1 mini, A1, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2S, H2D,
   H2D Pro, H2C, H3C) mit 0,2/0,4/0,6/0,8-mm-Düsen
 - Original-Profile aus Bambu Studio: Prozess-Voreinstellungen (0.08–0.28 mm), alle Filamente des Druckers
@@ -83,5 +85,5 @@ clang++ -std=c++17 -O2 -I Sources/SlicerEngine/include -I Sources/SlicerEngine -
 ## Grenzen
 
 - Mehrfarbdruck: ein Filament pro Objekt oder Farbwechsel ab einer Höhe, über das AMS oder mit beiden Düsen (X2D, H2D); kein Bemalen, nicht für P3C/H3C/H2C
-- Keine Brücken-Erkennung, kein Gap-Fill, kein Ironing, keine Baumstützen
+- Kein Gap-Fill, kein Ironing, keine Baumstützen
 - Bambuddy-Warteschlange über die REST-API (statt virtuellem Drucker) ist noch nicht eingebaut

@@ -85,6 +85,8 @@ struct SettingsPanel: View {
                 NumberRow(title: "Innenwand", value: $model.settings.speedInnerWall, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Infill", value: $model.settings.speedSparseInfill, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Massive Flächen", value: $model.settings.speedSolidInfill, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
+                NumberRow(title: "Brücken", value: $model.settings.bridgeSpeed, unit: "mm/s", step: 5, range: 5...300, digits: 0)
+                ToggleRow(title: "Überhänge langsamer", isOn: $model.settings.overhangSlowdown)
                 NumberRow(title: "Stützen", value: $model.settings.speedSupport, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Erste Schicht", value: $model.settings.speedFirstLayer, unit: "mm/s", step: 5, range: 5...300, digits: 0)
                 NumberRow(title: "Eilgang", value: $model.settings.speedTravel, unit: "mm/s", step: 50, range: 50...1500, digits: 0)
@@ -235,6 +237,7 @@ private struct QualityLevel: Identifiable {
                 IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
                 IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
                 NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
+                NumberRow(title: "1. Schicht einrücken", value: $model.settings.elephantFoot, unit: "mm", step: 0.05, range: 0...0.5)
             }
         }
     }

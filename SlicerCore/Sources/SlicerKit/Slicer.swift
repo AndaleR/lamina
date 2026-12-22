@@ -16,7 +16,7 @@ public struct SliceObject: Sendable {
 }
 
 public enum PathKind: Int, CaseIterable, Sendable {
-    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower
+    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower, overhang, bridge
 
     public var title: String {
         switch self {
@@ -28,6 +28,8 @@ public enum PathKind: Int, CaseIterable, Sendable {
         case .supportInterface: return "Stützen-Kontakt"
         case .skirtBrim: return "Skirt/Brim"
         case .primeTower: return "Reinigungsturm"
+        case .overhang: return "Überhang"
+        case .bridge: return "Brücke"
         }
     }
 }
