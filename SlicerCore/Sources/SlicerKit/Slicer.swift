@@ -16,7 +16,7 @@ public struct SliceObject: Sendable {
 }
 
 public enum PathKind: Int, CaseIterable, Sendable {
-    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim
+    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower
 
     public var title: String {
         switch self {
@@ -27,6 +27,7 @@ public enum PathKind: Int, CaseIterable, Sendable {
         case .support: return "Stütze"
         case .supportInterface: return "Stützen-Kontakt"
         case .skirtBrim: return "Skirt/Brim"
+        case .primeTower: return "Reinigungsturm"
         }
     }
 }
@@ -138,7 +139,8 @@ public final class SliceResult: @unchecked Sendable {
                 fils.append(sl_package_filament(type: text(u.settings.filamentType), color: text(u.settings.filamentColor),
                                                 tray_id: text(u.settings.filamentTrayId),
                                                 used_m: usedMeters.indices.contains(i) ? usedMeters[i] : 0,
-                                                used_g: usedGrams.indices.contains(i) ? usedGrams[i] : 0))
+                                                used_g: usedGrams.indices.contains(i) ? usedGrams[i] : 0,
+                                                nozzle: Int32(u.settings.resolvedProfile?.packageNozzle ?? 0)))
             }
             masks = (0..<layers).map { sl_result_layer_filament_mask(ptr, Int32($0)) }
         }
@@ -166,7 +168,8 @@ public final class SliceResult: @unchecked Sendable {
                                 bed_type: bed, object_name: objName,
                                 filaments: filBuf.baseAddress, filament_count: Int32(filBuf.count),
                                 layer_masks: maskBuf.baseAddress,
-                                filament_sequence: seq, filament_sequence_count: seqCount)
+                                filament_sequence: seq, filament_sequence_count: seqCount,
+                                nozzle: Int32(plan.used.first?.settings.resolvedProfile?.packageNozzle ?? 0))
                             return gcode.withUnsafeBytes { raw in
                                 sl_package_gcode3mf(raw.bindMemory(to: CChar.self).baseAddress, raw.count, &info,
                                                     &out, &outLen, &md5)
@@ -269,7 +272,8 @@ public final class SliceJob: @unchecked Sendable {
                 texts.append(c)
                 return c.map { UnsafePointer($0) }
             }
-            let list: [sl_filament] = all.map { s in
+            let values = all.map(\.cValue)
+            var list: [sl_filament] = all.map { s in
                 let r = s.resolvedProfile ?? profile
                 var f = sl_filament()
                 f.nozzle_temp = s.nozzleTemp; f.first_layer_nozzle_temp = s.firstLayerNozzleTemp
@@ -282,10 +286,22 @@ public final class SliceJob: @unchecked Sendable {
                 f.change_time_s = profile.filamentChangeTime
                 f.start_gcode = text(r.filamentStartTemplate)
                 f.end_gcode = text(r.filamentEndTemplate)
+                f.nozzle = Int32(r.packageNozzle)
+                f.nozzle_id = r.extruderCount > 1 ? Int32(r.physicalMap[r.extruder]) : -1
+                let reach = r.nozzleReach
+                f.min_x = reach.minX; f.max_x = reach.maxX; f.max_z = reach.maxZ
+                f.prime_mm3 = r.filamentDouble("filament_prime_volume") ?? 30
+                f.preheat_delta = r.filamentDouble("filament_preheat_temperature_delta") ?? 10
+                f.switch_time_s = profile.machineDouble("machine_switch_extruder_time") ?? 5
                 return f
             }
             let flush = profile.flushMatrix(all)
-            context.filamentChange.withCString { sl_slicer_set_filaments(p, list, Int32(list.count), flush, $0) }
+            sl_slicer_set_prime_tower(p, settings.primeTower ? 1 : 0)
+            // Die Druckwerte werden im Kern kopiert
+            values.withUnsafeBufferPointer { buf in
+                for i in list.indices { list[i].settings = buf.baseAddress.map { $0 + i } }
+                context.filamentChange.withCString { sl_slicer_set_filaments(p, list, Int32(list.count), flush, $0) }
+            }
             for c in plan.changes { sl_slicer_add_color_change(p, c.z, Int32(c.filament)) }
         }
         var cs = settings.cValue

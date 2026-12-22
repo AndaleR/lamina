@@ -46,7 +46,7 @@ struct ResultPanel: View {
                 StatTile(value: "\(r.layerCount)", label: "Schichten", symbol: "square.3.layers.3d")
             }
             FilamentUseRows(result: r)
-            if r.plan.isMulti && r.filamentChanges > 30 {
+            if r.plan.isMulti && r.filamentChanges > 30 && r.flushGrams > 5 {
                 Notice(text: "Jeder Farbwechsel spült Filament. Einfarbige Objekte einzeln nacheinander zu drucken spart hier viel Material und Zeit.",
                        symbol: "leaf", tint: Theme.info)
             }

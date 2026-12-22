@@ -64,6 +64,8 @@ struct GcodeStats {
 struct Filament {
     sl_filament p{};
     std::string start, end;      // Vorlagen
+    sl_settings s{};             // Druckwerte, wenn hasSettings
+    bool hasSettings = false;
 };
 
 // Filamente eines Drucks; leer = ein Filament aus sl_settings
@@ -71,7 +73,12 @@ struct FilamentSet {
     std::vector<Filament> list;
     std::vector<double> flush;   // mm³, [alt * n + neu]
     std::string change;          // Vorlage für den Filamentwechsel
+    bool tower = false;
     bool multi() const { return list.size() > 1; }
+    bool twoNozzles() const {
+        for (const auto& f : list) if (f.p.nozzle != list.front().p.nozzle) return true;
+        return false;
+    }
 };
 
 // Fehler, die der Benutzer beheben kann (z. B. fehlerhafte G-Code-Vorlage)
@@ -98,7 +105,12 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
 Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
 Paths64 opening(const Paths64& p, double r);
 
+// tower.cpp: fügt den Reinigungsturm in die fertigen Schichten ein
+void addPrimeTower(std::vector<Layer>& layers, const sl_settings& s, const FilamentSet& filaments,
+                   const std::vector<std::pair<double, double>>& exclude);
+
 // gcode.cpp
+std::vector<std::pair<double, double>> contextPoints(const std::string& vars, const char* key);
 std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s,
                           const std::string& start, const std::string& end, const GcodeContext& ctx,
                           const FilamentSet& filaments, GcodeStats& stats);

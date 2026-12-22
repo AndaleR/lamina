@@ -74,6 +74,10 @@ public struct SliceSettings: Codable, Equatable, Sendable {
 
     /// Weitere Filamente für mehrfarbige Drucke
     public var extraFilaments: [ExtraFilament] = []
+    /// Düse des Hauptfilaments bei Druckern mit zwei Düsen; nil = Hauptdüse
+    public var filamentNozzle: Int?
+    /// Reinigungsturm bei mehreren Filamenten (mit zwei Düsen immer)
+    public var primeTower = false
 
     // Geschwindigkeiten (mm/s)
     public var speedOuterWall = 200.0, speedInnerWall = 300.0
@@ -141,6 +145,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.minLayerTime = d(.minLayerTime, s.minLayerTime); s.minPrintSpeed = d(.minPrintSpeed, s.minPrintSpeed)
         s.maxVolumetricSpeed = d(.maxVolumetricSpeed, s.maxVolumetricSpeed); s.flowRatio = d(.flowRatio, s.flowRatio)
         s.extraFilaments = d(.extraFilaments, s.extraFilaments)
+        s.filamentNozzle = d(.filamentNozzle, s.filamentNozzle); s.primeTower = d(.primeTower, s.primeTower)
         s.speedOuterWall = d(.speedOuterWall, s.speedOuterWall); s.speedInnerWall = d(.speedInnerWall, s.speedInnerWall)
         s.speedSparseInfill = d(.speedSparseInfill, s.speedSparseInfill)
         s.speedSolidInfill = d(.speedSolidInfill, s.speedSolidInfill)
@@ -160,7 +165,8 @@ public struct SliceSettings: Codable, Equatable, Sendable {
     // MARK: Profile
 
     public var resolvedProfile: ResolvedProfile? {
-        ResolvedProfile(model: printerModel, nozzle: nozzle, process: processProfile, filament: filamentProfile)
+        ResolvedProfile(model: printerModel, nozzle: nozzle, process: processProfile, filament: filamentProfile,
+                        nozzleIndex: filamentNozzle)
     }
 
     public var printerModelInfo: BambuPrinterModel? { BambuProfiles.shared.model(named: printerModel) }
@@ -190,6 +196,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         let printerChanged = printerModel != m.name
         printerModel = m.name
         self.nozzle = v.nozzle
+        if printerChanged { filamentNozzle = nil }
         if !m.supports(bedType) { bedType = BedType(rawValue: m.defaultBedType) ?? .texturedPEI }
 
         guard let r = ResolvedProfile(model: m.name, nozzle: v.nozzle, process: v.defaultProcess,
@@ -226,7 +233,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
             if !profiles.isFilament(e.profile, availableIn: v) {
                 e.profile = v.filaments.first { BambuProfiles.title($0) == old.title } ?? pla ?? v.defaultFilament
             }
-            if printerChanged { e.tray = nil }
+            if printerChanged { e.tray = nil; e.nozzle = nil }
             return e
         }
     }

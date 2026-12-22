@@ -21,6 +21,7 @@ const char* typeName(int t) {
         case SL_PATH_SUPPORT: return "Support";
         case SL_PATH_SUPPORT_INTERFACE: return "Support interface";
         case SL_PATH_SKIRT_BRIM: return "Skirt";
+        case SL_PATH_PRIME_TOWER: return "Prime tower";
         default: return "Custom";
     }
 }
@@ -199,6 +200,7 @@ double nominalSpeed(int type, const sl_settings& s) {
         case SL_PATH_SUPPORT: return s.speed_support;
         case SL_PATH_SUPPORT_INTERFACE: return s.speed_support * 0.8;
         case SL_PATH_SKIRT_BRIM: return s.speed_first_layer;
+        case SL_PATH_PRIME_TOWER: return std::min(90.0, s.speed_inner_wall);
         default: return s.speed_inner_wall;
     }
 }
@@ -249,7 +251,72 @@ struct MultiState {
     bool countTime = true;
     std::vector<double> flushMM;
     std::vector<int> sequence{0};
+
+    // Zwei Düsen: Zeitpunkte der Wechsel (Probelauf) und daraus das Vorheizen
+    struct Change { double start, end; int from, to; double tempFrom, tempTo; };
+    struct Heat { double at; int filament; double temp; };
+    std::vector<Change>* record = nullptr;
+    std::vector<int> loaded;             // Filament je Düse, -1 = noch keines
+    std::vector<double> coolTo;          // je Wechsel: Temperatur der verlassenen Düse, <0 = nichts tun
+    std::vector<Heat> heats;
+    size_t nextHeat = 0;
+
+    int nozzleOf(int f) const { return set->list[f].p.nozzle; }
+    double tempOf(int f, size_t li) const {
+        return li == 0 ? set->list[f].p.first_layer_nozzle_temp : set->list[f].p.nozzle_temp;
+    }
 };
+
+std::string heaterLine(const sl_filament& f, double temp, const char* note) {
+    std::string l = "M104";
+    if (f.nozzle_id >= 0) l += " T" + std::to_string(f.nozzle_id);
+    l += " S" + fmt("%.0f", temp) + " N0";
+    if (note) l += std::string(" ;") + note;
+    return l;
+}
+
+// Vorheizen der wartenden Düse, sobald die Zeit gekommen ist
+void heatWaiting(Emitter& em, MultiState& m, double ahead) {
+    while (m.nextHeat < m.heats.size() && em.time + ahead >= m.heats[m.nextHeat].at) {
+        const auto& h = m.heats[m.nextHeat++];
+        em.line("M632 S" + std::to_string(h.filament) + " W");
+        em.line(heaterLine(m.set->list[h.filament].p, h.temp, "Multi extruder pre heating"));
+        em.line("M633");
+    }
+}
+
+// Abkühlen und Vorheizen wie PreCoolingInjector in Bambu Studio: so weit abkühlen,
+// dass die Düse bis zum nächsten Einsatz wieder warm ist
+void planHeating(MultiState& m, const std::vector<MultiState::Change>& ch, double coolRate, double heatRate,
+                 double firstTemp, std::vector<std::pair<int, double>>& initial) {
+    constexpr double room = 25;
+    m.coolTo.assign(ch.size(), -1);
+    auto schedule = [&](double from, double temp, int changeIdx) -> double {
+        const auto& next = ch[changeIdx];
+        const double target = std::max(room, next.tempTo - m.set->list[next.to].p.preheat_delta);
+        const double gap = next.start - from;
+        if (gap < 8) return -1; // lohnt nicht
+        const double mid = std::max(room, (temp * heatRate + target * coolRate - gap * coolRate * heatRate) / (coolRate + heatRate));
+        if (mid >= std::min(temp, target) - 2) return -1;
+        const double at = next.start - (target - mid) / heatRate;
+        m.heats.push_back({at, next.to, target});
+        return std::max(room, std::floor(temp - (at - from) * coolRate));
+    };
+    for (size_t i = 0; i < ch.size(); ++i) {
+        const int noz = m.nozzleOf(ch[i].from);
+        if (noz == m.nozzleOf(ch[i].to)) continue;
+        size_t j = i + 1;
+        while (j < ch.size() && m.nozzleOf(ch[j].to) != noz) ++j;
+        m.coolTo[i] = j < ch.size() ? schedule(ch[i].start, ch[i].tempFrom, static_cast<int>(j)) : room;
+    }
+    // Düse, die zu Beginn noch wartet (nach dem Start-G-Code warm)
+    for (size_t i = 0; i < ch.size(); ++i) {
+        if (m.nozzleOf(ch[i].to) == m.nozzleOf(0)) continue;
+        initial.push_back({ch[i].to, schedule(0, firstTemp, static_cast<int>(i))});
+        break;
+    }
+    std::sort(m.heats.begin(), m.heats.end(), [](const auto& a, const auto& b) { return a.at < b.at; });
+}
 
 std::string runTemplate(const std::string& tpl, const TemplateVars& vars, const char* what) {
     if (tpl.empty()) return {};
@@ -310,6 +377,8 @@ bool selectsTool(const std::string& g, int n) {
 void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& L, TemplateRun* tr) {
     const int from = m.current;
     const int n = static_cast<int>(m.set->list.size());
+    const bool otherNozzle = m.nozzleOf(from) != m.nozzleOf(to);
+    const double tStart = em.time;
     const sl_filament& a = m.set->list[from].p;
     const sl_filament& b = m.set->list[to].p;
     const sl_settings& sNew = m.settings[to];
@@ -320,13 +389,23 @@ void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& 
 
     double grab = 0;
     if (tr && tr->vars) grab = std::atof(elementAt(*tr->vars, "grab_length", 0, "0").c_str()) * area;
-    const double volume = std::max(0.0, m.set->flush[static_cast<size_t>(from) * n + to] - grab);
+    // Gespült wird nur, was vorher in derselben Düse war
+    const int before = m.loaded[m.nozzleOf(to)];
+    const double volume = before < 0 || before == to ? 0.0
+        : std::max(0.0, m.set->flush[static_cast<size_t>(before) * n + to] - grab);
+    m.loaded[m.nozzleOf(to)] = to;
     const double length = volume / area;
     m.flushMM[to] += length;
     m.sequence.push_back(to);
     ++m.changes;
-    if (m.countTime) em.time += b.change_time_s + volume / std::max(1.0, b.max_volumetric_speed);
+    if (m.countTime) em.time += (otherNozzle && (before < 0 || before == to) ? b.switch_time_s : b.change_time_s) + volume / std::max(1.0, b.max_volumetric_speed);
 
+    if (m.record) m.record->push_back({tStart, em.time, from, to, m.tempOf(from, li), m.tempOf(to, li)});
+    const size_t idx = static_cast<size_t>(m.changes - 1);
+    if (otherNozzle && idx < m.coolTo.size() && m.coolTo[idx] > 0) {
+        em.line("M400");
+        em.line(heaterLine(a, m.coolTo[idx], "Multi extruder pre cooling"));
+    }
     double z = L.z + 3.0;
     if (tr && tr->vars) {
         TemplateVars& v = *tr->vars;
@@ -335,7 +414,9 @@ void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& 
             const int r = static_cast<int>(60.0 * f.max_volumetric_speed / area);
             return r == 0 ? 100 : r;
         };
-        const std::string ext = elementAt(v, "initial_nozzle_id", 0, "0");
+        const std::string base = elementAt(v, "initial_nozzle_id", 0, "0");
+        const std::string extFrom = otherNozzle || m.set->twoNozzles() ? std::to_string(a.nozzle) : base;
+        const std::string extTo = otherNozzle || m.set->twoNozzles() ? std::to_string(b.nozzle) : base;
         auto setCurrent = [&](int f) {
             for (const char* k : {"current_extruder", "current_filament_id"}) v.set(k, f);
             v.set("retraction_distance_when_cut", elementAt(v, "retraction_distances_when_cut", f, "0"));
@@ -349,8 +430,8 @@ void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& 
 
         for (const char* k : {"previous_extruder"}) v.set(k, from);
         for (const char* k : {"next_extruder", "next_filament_id"}) v.set(k, to);
-        v.set("current_extruder_id", ext); v.set("next_extruder_id", ext);
-        v.set("current_nozzle_id", ext); v.set("next_nozzle_id", ext);
+        v.set("current_extruder_id", extFrom); v.set("next_extruder_id", extTo);
+        v.set("current_nozzle_id", extFrom); v.set("next_nozzle_id", extTo);
         v.set("current_hotend", -1); v.set("next_hotend", -1);
         v.set("layer_z", L.z);
         v.set("max_layer_z", L.z);
@@ -400,7 +481,8 @@ void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& 
         setCurrent(to);
         em.line("G90");
         em.line("M83");
-        em.line("M104 S" + fmt("%.0f", tempOf(b)));
+        em.line(b.nozzle_id >= 0 ? heaterLine(b, tempOf(b), nullptr) : "M104 S" + fmt("%.0f", tempOf(b)));
+        v.set("current_extruder_id", extTo); v.set("current_nozzle_id", extTo);
         em.raw(runTemplate(m.set->list[to].start, v, "Filament-Start-G-Code"));
     }
     em.use(sNew);
@@ -493,6 +575,12 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
             double speed = (li == 0) ? std::min(s.speed_first_layer, nominalSpeed(tp.type, s))
                                      : nominalSpeed(tp.type, s);
             speed = std::min(speed, volCap);
+            if (multi && multi->nextHeat < multi->heats.size()) {
+                double len = 0;
+                for (size_t k = 1; k < tp.pts.size(); ++k)
+                    len += std::hypot(toMM(tp.pts[k].x - tp.pts[k - 1].x), toMM(tp.pts[k].y - tp.pts[k - 1].y));
+                heatWaiting(em, *multi, len / std::max(1.0, speed));
+            }
             if (slow < 1.0) speed = std::max(std::min(speed, s.min_print_speed), speed * slow);
             if (tp.type != lastType) {
                 em.line(std::string("; FEATURE: ") + typeName(tp.type));
@@ -577,6 +665,19 @@ void setTravelPoints(TemplateVars& vars, const std::vector<Layer>& layers) {
 
 } // namespace
 
+std::vector<std::pair<double, double>> contextPoints(const std::string& text, const char* key) {
+    TemplateVars vars;
+    vars.parse(text);
+    std::vector<std::pair<double, double>> r;
+    const auto it = vars.values.find(key);
+    if (it == vars.values.end()) return r;
+    for (const auto& t : it->second) {
+        double x, y;
+        if (std::sscanf(t.c_str(), "%lfx%lf", &x, &y) == 2) r.push_back({x, y});
+    }
+    return r;
+}
+
 std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s,
                           const std::string& startT, const std::string& endT, const GcodeContext& ctx,
                           const FilamentSet& filaments, GcodeStats& stats) {
@@ -594,9 +695,14 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
             x.fan_start_layer = f.p.fan_start_layer; x.fan_speed = f.p.fan_speed;
             x.fan_min_speed = f.p.fan_min_speed; x.fan_cooling_layer_time = f.p.fan_cooling_layer_time;
             x.min_layer_time = f.p.min_layer_time; x.min_print_speed = f.p.min_print_speed;
+            if (f.hasSettings) x = f.s;
             proto.settings.push_back(x);
         }
         proto.flushMM.assign(nf, 0.0);
+        int nozzles = 1;
+        for (const auto& f : filaments.list) nozzles = std::max(nozzles, f.p.nozzle + 1);
+        proto.loaded.assign(nozzles, -1);
+        proto.loaded[filaments.list[0].p.nozzle] = 0;
     }
     // Durchlauf 1: Zeit je Schicht bei Nenngeschwindigkeit
     std::vector<double> layerTimes(layers.size(), 0.0);
@@ -610,9 +716,12 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
 
     // Durchlauf 2: mit Verlangsamung, Gesamtzeit
     double total = 0;
+    std::vector<MultiState::Change> recorded;
     {
         Emitter dry(s, true);
         MultiState m = proto;
+        m.record = &recorded;
+        if (multi) dry.use(m.settings[0]);
         emitLayers(dry, layers, 0, layers.size(), s, &layerTimes, 0, nullptr, multi ? &m : nullptr);
         total = dry.time;
     }
@@ -628,6 +737,16 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
                 fx1 = std::max(fx1, toMM(p.x)); fy1 = std::max(fy1, toMM(p.y));
             }
     if (fx0 > fx1) { fx0 = fy0 = 0; fx1 = fy1 = 1; }
+    // Mitte der Objekte ohne Reinigungsturm
+    double cx0 = 1e9, cy0 = 1e9, cx1 = -1e9, cy1 = -1e9;
+    if (!layers.empty())
+        for (const auto& tp : layers[0].paths)
+            if (tp.type != SL_PATH_PRIME_TOWER)
+                for (const auto& p : tp.pts) {
+                    cx0 = std::min(cx0, toMM(p.x)); cy0 = std::min(cy0, toMM(p.y));
+                    cx1 = std::max(cx1, toMM(p.x)); cy1 = std::max(cy1, toMM(p.y));
+                }
+    if (cx0 > cx1) { cx0 = fx0; cx1 = fx1; cy0 = fy0; cy1 = fy1; }
 
     // Variablen: vom Drucker-/Filamentprofil (aus der App) plus Werte dieses Slice-Vorgangs
     TemplateVars vars;
@@ -635,7 +754,7 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     vars.setVec("first_layer_print_min", {formatNumber(fx0), formatNumber(fy0)});
     vars.setVec("first_layer_print_max", {formatNumber(fx1), formatNumber(fy1)});
     vars.setVec("first_layer_print_size", {formatNumber(fx1 - fx0), formatNumber(fy1 - fy0)});
-    vars.setVec("first_layer_center_no_wipe_tower", {formatNumber((fx0 + fx1) / 2), formatNumber((fy0 + fy1) / 2)});
+    vars.setVec("first_layer_center_no_wipe_tower", {formatNumber((cx0 + cx1) / 2), formatNumber((cy0 + cy1) / 2)});
     vars.set("max_layer_z", maxZ);
     vars.set("max_print_z", maxZ);
     vars.set("total_layer_count", static_cast<int>(layers.size()));
@@ -659,7 +778,10 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     if (!vars.has("bed_temperature_initial_layer")) vars.set("bed_temperature_initial_layer", s.first_layer_bed_temp);
     if (!vars.has("filament_type")) vars.set("filament_type", std::string(s.filament_type[0] ? s.filament_type : "PLA"));
 
-    if (multi) setTravelPoints(vars, layers);
+    if (multi) {
+        setTravelPoints(vars, layers);
+        vars.set("enable_prime_tower", filaments.tower ? 1 : 0);
+    }
 
     const std::string startG = runTemplate(startT, vars, "Start-G-Code");
     const std::string filStart = runTemplate(ctx.filamentStart, vars, "Filament-Start-G-Code");
@@ -683,7 +805,20 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     em.setPos(-1000, -1000, -1);
     TemplateRun tr{&ctx, &vars};
     MultiState state = proto;
-    if (multi) em.use(state.settings[0]);
+    if (multi) {
+        em.use(state.settings[0]);
+        if (filaments.twoNozzles()) {
+            const double cool = std::max(0.5, std::atof(elementAt(vars, "hotend_cooling_rate", 0, "2").c_str()));
+            const double heat = std::max(0.5, std::atof(elementAt(vars, "hotend_heating_rate", 0, "1.5").c_str()));
+            std::vector<std::pair<int, double>> initial;
+            planHeating(state, recorded, cool, heat, state.tempOf(0, 0), initial);
+            for (const auto& i : initial)
+                if (i.second > 0) {
+                    em.line("M400");
+                    em.line(heaterLine(filaments.list[i.first].p, i.second, "Multi extruder pre cooling"));
+                }
+        }
+    }
     emitLayers(em, layers, 0, layers.size(), s, &layerTimes, total, &tr, multi ? &state : nullptr);
     vars.set("max_layer_z", maxZ);
     em.retract();

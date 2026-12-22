@@ -240,6 +240,10 @@ struct SettingsPanel: View {
 
             colorRows
 
+            if let r = s.resolvedProfile, r.extruderCount > 1 {
+                nozzleRow(r, selection: Binding(get: { r.extruder }, set: { model.settings.selectNozzle($0) }))
+            }
+
             if s.bedTypeUnsuitable {
                 Notice(text: "Für dieses Filament ist „\(s.bedType.title)“ nicht vorgesehen.")
             }
@@ -280,6 +284,16 @@ struct SettingsPanel: View {
             ForEach(Array(s.extraFilaments.enumerated()), id: \.element.id) { i, e in
                 extraFilamentRow(i, e)
             }
+            if s.supportsMulticolor && !s.extraFilaments.isEmpty {
+                if twoNozzles {
+                    Text("Beide Düsen im Einsatz: Der Reinigungsturm wird immer mitgedruckt, weil die wartende Düse nachtropft.")
+                        .font(.footnote).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ToggleRow(title: "Reinigungsturm", subtitle: "saubere Farbwechsel, kostet etwas Material",
+                              isOn: $model.settings.primeTower)
+                }
+            }
             if s.supportsMulticolor {
                 HStack(spacing: 8) {
                     if !free.isEmpty {
@@ -298,6 +312,15 @@ struct SettingsPanel: View {
         }
     }
 
+    private var twoNozzles: Bool {
+        guard let r = s.resolvedProfile, r.extruderCount > 1 else { return false }
+        return s.extraFilaments.contains { ($0.nozzle ?? r.mainExtruder) != r.extruder }
+    }
+
+    private func nozzleRow(_ r: ResolvedProfile, selection: Binding<Int>) -> some View {
+        MenuRow(title: "Düse", selection: selection, options: Array(0..<r.extruderCount), label: { r.nozzleTitle($0) })
+    }
+
     private func extraFilamentRow(_ i: Int, _ e: ExtraFilament) -> some View {
         HStack(spacing: 10) {
             ColorPicker("Farbe", selection: Binding(
@@ -311,6 +334,7 @@ struct SettingsPanel: View {
                         Button("\(t.shortTitle) · \(t.materialName)") {
                             changeExtra(e.id) { x in
                                 x.tray = t.ref
+                                x.nozzle = model.nozzle(of: t) ?? x.nozzle
                                 if let hex = t.colorHex { x.color = hex }
                             }
                         }
@@ -321,6 +345,16 @@ struct SettingsPanel: View {
                         .foregroundStyle(e.tray == nil ? Theme.warning : Theme.accent)
                 }
                 .disabled(model.printerTrays.isEmpty)
+                if let r = s.resolvedProfile, r.extruderCount > 1 {
+                    Menu {
+                        ForEach(0..<r.extruderCount, id: \.self) { n in
+                            Button(r.nozzleTitle(n)) { changeExtra(e.id) { $0.nozzle = n } }
+                        }
+                    } label: {
+                        Text(r.nozzleTitle(e.nozzle ?? r.mainExtruder))
+                            .font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
+                    }
+                }
             }
             Spacer()
             Button(role: .destructive) { model.removeFilament(i + 1) } label: { Image(systemName: "trash") }
