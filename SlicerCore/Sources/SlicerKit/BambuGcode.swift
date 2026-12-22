@@ -69,7 +69,8 @@ extension ResolvedProfile {
         let physicalId = physical.indices.contains(ext) ? physical[ext] : "0"
         let exhaust = (filamentDouble("during_print_exhaust_fan_speed") ?? 0) * 255 / 100
         let outerWallVol = min(s.maxVolumetricSpeed, s.speedOuterWall * s.lineWidth * s.layerHeight)
-        let perExtruder: [String] = (0..<n).map { $0 == ext ? "0" : "-1" }
+        // erstes Filament je Düse, nach der Nummerierung des Druckers geordnet
+        let perExtruder: [String] = (0..<n).map { $0 == physicalMap[ext] ? "0" : "-1" }
 
         let computed: [String: [String]] = [
             "flush_temperatures": [num(flushTemp)],
@@ -79,10 +80,10 @@ extension ResolvedProfile {
             "hold_chamber_temp_for_flat_print": ["0"],
             "min_vitrification_temperature": [filament("temperature_vitrification") ?? "0"],
             "initial_no_support_filament_id": ["0"], "initial_filament_id": ["0"],
-            "initial_extruder": [String(ext)], "initial_no_support_extruder": [String(ext)],
-            "current_extruder": [String(ext)], "current_filament_id": ["0"],
+            "initial_extruder": ["0"], "initial_no_support_extruder": ["0"],
+            "current_extruder": ["0"], "current_filament_id": ["0"],
             "current_nozzle_id": [String(ext)], "initial_nozzle_id": [String(ext)],
-            "initial_no_support_nozzle_id": [String(ext)], "initial_tool": [String(ext)],
+            "initial_no_support_nozzle_id": [String(ext)], "initial_tool": ["0"],
             "nozzle_diameter_at_nozzle_id": cfg["nozzle_diameter"] ?? [s.nozzle],
             "first_non_support_filaments": perExtruder, "first_filaments": perExtruder,
             "filament_map": [String(ext + 1)],

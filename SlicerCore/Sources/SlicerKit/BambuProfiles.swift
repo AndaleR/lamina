@@ -431,11 +431,13 @@ public struct ResolvedProfile: Sendable {
     /// Verwendeter Extruder (0-basiert); bei X2D/H2D der Hauptextruder
     public let extruder: Int
     public let extruderCount: Int
+    /// Hauptdüse des Druckers (0-basiert)
+    public let mainExtruder: Int
     /// z. B. „Direct Drive Standard“
     public let variantName: String
 
     public init?(model modelName: String, nozzle: String, process: String, filament: String,
-                 profiles: BambuProfiles = .shared) {
+                 nozzleIndex: Int? = nil, profiles: BambuProfiles = .shared) {
         guard let m = profiles.model(named: modelName), let v = m.variant(nozzle) else { return nil }
         model = m
         variant = v
@@ -446,9 +448,46 @@ public struct ResolvedProfile: Sendable {
         self.filament = profiles.flatten("filament", fName)
         let master = Int(machine["master_extruder_id"]?.first ?? "1") ?? 1
         extruderCount = max(1, machine["nozzle_diameter"]?.values.count ?? 1)
-        extruder = min(max(0, master - 1), extruderCount - 1)
+        mainExtruder = min(max(0, master - 1), extruderCount - 1)
+        extruder = min(max(0, nozzleIndex ?? mainExtruder), extruderCount - 1)
         let types = machine["extruder_type"]?.values ?? ["Direct Drive"]
         variantName = types[min(extruder, types.count - 1)] + " Standard"
+    }
+
+    /// Zeile der gewählten Düse in den Listen je Variante (gleiche Bauart kommt bei zwei Düsen doppelt vor)
+    func variantIndex(_ cfg: ProfileConfig, _ variantKey: String) -> Int {
+        let vl = cfg[variantKey]?.values ?? []
+        if let ids = cfg[variantKey.replacingOccurrences(of: "_variant", with: "_id")]?.values, ids.count == vl.count,
+           let i = vl.indices.first(where: { vl[$0] == variantName && ids[$0] == String(extruder + 1) }) { return i }
+        return vl.firstIndex(of: variantName) ?? 0
+    }
+
+    // MARK: Zwei Düsen
+
+    /// Nummern der Düsen im G-Code und in den Meldungen des Druckers, je Düse des Profils
+    var physicalMap: [Int] {
+        let m = (machine["physical_extruder_map"]?.values ?? []).compactMap { Int($0) }
+        return Set(m) == Set(0..<extruderCount) && m.count == extruderCount ? m : Array(0..<extruderCount)
+    }
+
+    /// Düse des Profils zu der Nummer, die der Drucker meldet
+    public func nozzleIndex(device: Int) -> Int? {
+        extruderCount > 1 ? physicalMap.firstIndex(of: device) : nil
+    }
+
+    public func nozzleTitle(_ i: Int) -> String {
+        let side = i == 0 ? "links" : "rechts"
+        return (i == mainExtruder ? "Hauptdüse" : "Zweite Düse") + " (\(side))"
+    }
+
+    /// Reichweite der gewählten Düse in X und Z
+    var nozzleReach: (minX: Double, maxX: Double, maxZ: Double) {
+        guard extruderCount > 1, let areas = machine["extruder_printable_area"]?.values, areas.indices.contains(extruder) else { return (0, 0, 0) }
+        let xs = areas[extruder].split(separator: ",").compactMap {
+            $0.split(separator: "x").first.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        }
+        let hs = machine["extruder_printable_height"]?.values ?? []
+        return (xs.min() ?? 0, xs.max() ?? 0, hs.indices.contains(extruder) ? (Double(hs[extruder]) ?? 0) : 0)
     }
 
     /// Wert für die gewählte Düsenvariante (Listen je Variante werden aufgelöst)
@@ -456,8 +495,7 @@ public struct ResolvedProfile: Sendable {
         guard let v = cfg[key] else { return nil }
         let vals = v.values
         if let vl = cfg[variantKey]?.values, vl.count > 1, vals.count == vl.count {
-            let i = vl.firstIndex(of: variantName) ?? 0
-            return [vals[i]]
+            return [vals[variantIndex(cfg, variantKey)]]
         }
         return vals
     }
@@ -496,7 +534,7 @@ public struct ResolvedProfile: Sendable {
     /// M201/M203/M204/M205 wie Bambu Studio sie vor den Start-G-Code setzt
     var machineLimitsGcode: String {
         let variants = machine["printer_extruder_variant"]?.values ?? []
-        let vi = max(0, variants.firstIndex(of: variantName) ?? 0)
+        let vi = variantIndex(machine, "printer_extruder_variant")
         func v(_ key: String) -> Double {
             let vals = machine[key]?.values ?? []
             let idx = vals.count >= 2 * max(1, variants.count) ? 2 * vi : 0

@@ -23,7 +23,8 @@ enum {
     SL_PATH_SUPPORT = 4,
     SL_PATH_SUPPORT_INTERFACE = 5,
     SL_PATH_SKIRT_BRIM = 6,
-    SL_PATH_TYPE_COUNT = 7
+    SL_PATH_PRIME_TOWER = 7,
+    SL_PATH_TYPE_COUNT = 8
 };
 
 enum {
@@ -160,12 +161,22 @@ typedef struct sl_filament {
     double change_time_s;               // Laden + Entladen (Zeitschätzung)
     const char* start_gcode;            // Vorlagen, dürfen NULL sein
     const char* end_gcode;
+    // Drucker mit zwei Düsen
+    int nozzle;                         // Düse in der Reihenfolge des Druckerprofils (0, 1)
+    int nozzle_id;                      // Nummer im G-Code (M104 T…), -1 = nicht angeben
+    const sl_settings* settings;        // alle Druckwerte für dieses Filament, NULL = wie sl_settings
+    double min_x, max_x, max_z;         // Reichweite der Düse, 0 = keine Grenze
+    double prime_mm3;                   // Menge am Reinigungsturm
+    double preheat_delta;               // °C, um die beim Vorheizen niedriger geheizt wird
+    double switch_time_s;               // reiner Düsenwechsel, Filament bleibt geladen
 } sl_filament;
 // Alle verwendeten Filamente. Filament 0 ist beim Start geladen. Ohne Aufruf (oder count < 2)
 // wird mit dem einen Filament aus sl_settings gedruckt.
 // flush_mm3: count*count Werte, Zeile = altes, Spalte = neues Filament.
 void sl_slicer_set_filaments(sl_slicer* slicer, const sl_filament* filaments, int count,
                              const double* flush_mm3, const char* change_filament_gcode);
+// Reinigungsturm drucken (nur mit mehreren Filamenten)
+void sl_slicer_set_prime_tower(sl_slicer* slicer, int enabled);
 // Filament des zuletzt hinzugefügten Objekts
 void sl_slicer_set_last_object_filament(sl_slicer* slicer, int filament);
 // Ab Höhe z (mm, Unterkante der Schicht) werden alle Objekte mit diesem Filament gedruckt
@@ -223,6 +234,7 @@ typedef struct sl_package_filament {
     const char* color;
     const char* tray_id;
     double used_m, used_g;
+    int nozzle;                         // 0 oder 1
 } sl_package_filament;
 
 typedef struct sl_package_info {
@@ -249,6 +261,7 @@ typedef struct sl_package_info {
     const uint32_t* layer_masks;        // layer_count Einträge: Bit f = Filament f in dieser Schicht
     const int* filament_sequence;       // geladene Filamente in Reihenfolge, 0-basiert
     size_t filament_sequence_count;
+    int nozzle;                         // Düse bei nur einem Filament (0 oder 1)
 } sl_package_info;
 
 // Verpackt G-Code als .gcode.3mf. *out mit sl_free freigeben. md5_hex: MD5 des G-Codes (Großbuchstaben).

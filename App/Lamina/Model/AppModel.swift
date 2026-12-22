@@ -232,14 +232,19 @@ final class AppModel {
             if plan.isMulti, !a.isEmpty, !a.hasPrefix(b), !b.hasPrefix(a) {
                 return "Im Fach \(r.shortTitle) liegt \(t.type), geslicet wurde aber mit \(s.filamentType). Der Druck wurde nicht gestartet."
             }
-            if plan.isMulti, let e = t.extruder, e == 1 {
-                return "Das Fach \(r.shortTitle) gehört zur zweiten Düse. Lamina druckt mehrfarbig bisher nur über die Hauptdüse. Der Druck wurde nicht gestartet."
+            if let profile = s.resolvedProfile, let n = nozzle(of: t), n != profile.extruder {
+                return "Das Fach \(r.shortTitle) versorgt die \(profile.nozzleTitle(n)), geslicet wurde \(s.filamentTitle) aber für die \(profile.nozzleTitle(profile.extruder)). Bitte das Fach unter Profil neu auswählen und neu slicen. Der Druck wurde nicht gestartet."
             }
         }
         return nil
     }
 
     // MARK: Weitere Filamente
+
+    /// Düse, die ein Fach versorgt (nur bei Druckern mit zwei Düsen)
+    func nozzle(of t: AMSTray) -> Int? {
+        t.extruder.flatMap { settings.resolvedProfile?.nozzleIndex(device: $0) }
+    }
 
     var filamentCount: Int { settings.extraFilaments.count + 1 }
 
@@ -252,9 +257,9 @@ final class AppModel {
             ? "\(i + 1) · \(settings.extraFilaments[i - 1].title)" : "1 · \(settings.filamentTitle)"
     }
 
-    func addFilament(profile: String, color: String?, tray: TrayRef? = nil) {
+    func addFilament(profile: String, color: String?, tray: TrayRef? = nil, nozzle: Int? = nil) {
         guard filamentCount < 16 else { return }
-        settings.extraFilaments.append(ExtraFilament(profile: profile, color: color ?? "#FFFFFF", tray: tray))
+        settings.extraFilaments.append(ExtraFilament(profile: profile, color: color ?? "#FFFFFF", tray: tray, nozzle: nozzle))
     }
 
     /// Weiteres Filament aus einem Fach des Druckers
@@ -265,7 +270,7 @@ final class AppModel {
             filamentSyncMessage = "\(t.shortTitle): kein passendes Profil gefunden. Bitte das Filament aus den Profilen hinzufügen."
             return
         }
-        addFilament(profile: profile, color: t.colorHex, tray: t.ref)
+        addFilament(profile: profile, color: t.colorHex, tray: t.ref, nozzle: nozzle(of: t))
     }
 
     func removeFilament(_ i: Int) {
@@ -325,6 +330,7 @@ final class AppModel {
             else { p.source = .ams; p.amsUnit = t.amsId; p.amsSlot = t.slot + 1 }
             printer = p
         }
+        if let n = nozzle(of: t) { settings.selectNozzle(n) }
         // Profil
         var text = "\(t.shortTitle): "
         if let v = settings.printerModelInfo?.variant(settings.nozzle),

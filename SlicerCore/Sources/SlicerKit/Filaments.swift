@@ -8,11 +8,14 @@ public struct ExtraFilament: Codable, Equatable, Identifiable, Sendable {
     public var color: String
     /// Fach im Drucker (AMS-Einheit und Fach, 0-basiert); nil = noch nicht zugeordnet
     public var tray: TrayRef?
+    /// Düse bei Druckern mit zwei Düsen; nil = Hauptdüse
+    public var nozzle: Int?
 
-    public init(profile: String, color: String, tray: TrayRef? = nil) {
+    public init(profile: String, color: String, tray: TrayRef? = nil, nozzle: Int? = nil) {
         self.profile = profile
         self.color = color
         self.tray = tray
+        self.nozzle = nozzle
     }
 
     public var title: String { BambuProfiles.title(profile) }
@@ -75,6 +78,9 @@ public struct FilamentPlan: Sendable {
 
     public var isMulti: Bool { used.count > 1 }
 
+    /// Werden beide Düsen benutzt?
+    public var usesTwoNozzles: Bool { Set(used.map { $0.settings.resolvedProfile?.extruder ?? 0 }).count > 1 }
+
     public init(settings: SliceSettings, objectFilaments: [Int] = [], changes: [ColorChange] = [], height: Double = 0) {
         let count = settings.extraFilaments.count + 1
         let objects = objectFilaments.map { (0..<count).contains($0) ? $0 : 0 }
@@ -110,11 +116,39 @@ extension SliceSettings {
     public func withFilament(_ index: Int) -> SliceSettings {
         var s = self
         s.extraFilaments = []
-        guard index > 0, extraFilaments.indices.contains(index - 1) else { return s }
-        let e = extraFilaments[index - 1]
-        s.applyFilament(e.profile)
-        s.filamentColor = e.color
+        if index > 0, extraFilaments.indices.contains(index - 1) {
+            let e = extraFilaments[index - 1]
+            s.filamentNozzle = e.nozzle
+            s.applyFilament(e.profile)
+            s.filamentColor = e.color
+        }
+        s.limitToNozzle()
         return s
+    }
+
+    /// Wählt die Düse des Hauptfilaments und übernimmt deren Rückzug und Volumenstrom
+    public mutating func selectNozzle(_ index: Int?) {
+        let old = resolvedProfile?.extruder
+        filamentNozzle = index
+        guard let r = resolvedProfile, r.extruder != old else { return }
+        maxVolumetricSpeed = r.filamentDouble("filament_max_volumetric_speed") ?? maxVolumetricSpeed
+        retractLength = r.filamentDouble("filament_retraction_length") ?? r.machineDouble("retraction_length") ?? retractLength
+        retractSpeed = r.filamentDouble("filament_retraction_speed") ?? r.machineDouble("retraction_speed") ?? retractSpeed
+        zHop = r.filamentDouble("filament_z_hop") ?? r.machineDouble("z_hop") ?? zHop
+    }
+
+    /// Die zweite Düse druckt langsamer (X2D: Bowden): Werte auf ihr Prozessprofil begrenzen
+    mutating func limitToNozzle() {
+        guard let r = resolvedProfile, r.extruder != r.mainExtruder else { return }
+        func cap(_ v: inout Double, _ key: String) {
+            if let p = r.processDouble(key), p > 0, r.process(key)?.hasSuffix("%") != true { v = min(v, p) }
+        }
+        cap(&speedOuterWall, "outer_wall_speed"); cap(&speedInnerWall, "inner_wall_speed")
+        cap(&speedSparseInfill, "sparse_infill_speed"); cap(&speedSolidInfill, "internal_solid_infill_speed")
+        cap(&speedSupport, "support_speed"); cap(&speedFirstLayer, "initial_layer_speed")
+        cap(&accelDefault, "default_acceleration"); cap(&accelOuterWall, "outer_wall_acceleration")
+        accelInnerWall = min(accelInnerWall, accelDefault)
+        accelSparseInfill = min(accelSparseInfill, accelDefault)
     }
 
     /// Drucker, bei denen Lamina mehrere Filamente nacheinander über eine Düse drucken kann.
@@ -126,6 +160,9 @@ extension SliceSettings {
 }
 
 extension ResolvedProfile {
+    /// Düse für Druckauftrag und Slice-Kern (0 bei nur einer Düse)
+    var packageNozzle: Int { extruderCount > 1 ? extruder : 0 }
+
     var changeFilamentTemplate: String { machine["change_filament_gcode"]?.first ?? "" }
 
     /// Spülmengen (mm³), Zeile = altes, Spalte = neues Filament
@@ -182,7 +219,12 @@ extension ResolvedProfile {
         for k in keys where single.contains(where: { $0[k] != nil }) {
             out[k] = single.map { $0[k]?.first ?? "" }
         }
-        out["filament_map"] = Array(repeating: String(extruder + 1), count: all.count)
+        let nozzles = all.map { ($0.resolvedProfile ?? self).extruder }
+        out["filament_map"] = nozzles.map { String($0 + 1) }
+        var first = Array(repeating: "-1", count: extruderCount)
+        for (f, n) in nozzles.enumerated().reversed() { first[physicalMap[n]] = String(f) }
+        out["first_filaments"] = first
+        out["first_non_support_filaments"] = first
         func combine(_ key: String, _ f: ([Double]) -> Double?) {
             let v = single.compactMap { $0[key]?.first.flatMap(parseNumber) }
             if let r = f(v) { out[key] = [r == r.rounded() ? String(Int(r)) : String(format: "%g", r)] }
@@ -218,6 +260,7 @@ extension ResolvedProfile {
             Array(repeating: String(i + 1), count: max(1, (p["filament_extruder_variant"] as? [Any])?.count ?? 1))
         }
         j["filament_multi_colour"] = all.map(\.filamentColor)
+        j["filament_nozzle_map"] = all.map { String(($0.resolvedProfile ?? self).packageNozzle) }
         let flush = flushMatrix(all).map { String(Int($0.rounded())) }
         j["flush_volumes_matrix"] = (0..<extruderCount).flatMap { _ in flush }
         j["flush_volumes_vector"] = Array(repeating: "140", count: 2 * all.count)

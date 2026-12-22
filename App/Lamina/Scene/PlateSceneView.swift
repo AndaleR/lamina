@@ -473,6 +473,7 @@ final class SceneCoordinator: NSObject {
         case .support: return SIMD4(0.22, 0.83, 0.60, 1)
         case .supportInterface: return SIMD4(0.35, 0.71, 1.0, 1)
         case .skirtBrim: return SIMD4(0.70, 0.72, 0.78, 1)
+        case .primeTower: return SIMD4(0.45, 0.62, 0.68, 1)
         }
     }
 

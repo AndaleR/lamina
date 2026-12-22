@@ -17,6 +17,7 @@ struct sl_slicer {
     std::vector<int> objectFilament;                 // je Objekt
     std::vector<std::pair<double, int>> colorChanges; // Höhe, Filament
     FilamentSet filaments;
+    bool wantTower = false;
     std::vector<uint32_t> layerMask;
     double flushG = 0;
     std::vector<double> usedG; // je Filament
@@ -209,6 +210,7 @@ extern "C" void sl_slicer_add_object(sl_slicer* s, const sl_mesh* m, const doubl
 extern "C" void sl_slicer_set_last_object_filament(sl_slicer* s, int f) {
     if (!s->objectFilament.empty()) s->objectFilament.back() = std::max(0, f);
 }
+extern "C" void sl_slicer_set_prime_tower(sl_slicer* s, int enabled) { s->wantTower = enabled != 0; }
 extern "C" void sl_slicer_add_color_change(sl_slicer* s, double z, int f) {
     s->colorChanges.push_back({z, std::max(0, f)});
     std::stable_sort(s->colorChanges.begin(), s->colorChanges.end(),
@@ -225,6 +227,8 @@ extern "C" void sl_slicer_set_filaments(sl_slicer* s, const sl_filament* f, int 
         x.start = f[i].start_gcode ? f[i].start_gcode : "";
         x.end = f[i].end_gcode ? f[i].end_gcode : "";
         x.p.start_gcode = x.p.end_gcode = nullptr; // Texte sind kopiert
+        if (f[i].settings) { x.s = *f[i].settings; x.hasSettings = true; }
+        x.p.settings = nullptr;
         s->filaments.list.push_back(std::move(x));
     }
     s->filaments.flush.assign(static_cast<size_t>(count) * count, 0.0);
@@ -433,6 +437,22 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             sl->error = "Die erste Schicht muss mit dem ersten Filament beginnen.";
             return SL_RUN_ERROR;
         }
+    }
+    if (multi) {
+        // Reichweite der Düsen
+        for (const auto& L : layers)
+            for (const auto& tp : L.paths) {
+                const sl_filament& f = sl->filaments.list[tp.filament].p;
+                if (f.max_z > 0 && L.z > f.max_z + 1e-3) { sl->error = "Ein Objekt ist höher, als die gewählte Düse drucken kann."; return SL_RUN_ERROR; }
+                if (f.max_x <= f.min_x) continue;
+                for (const auto& p : tp.pts)
+                    if (toMM(p.x) < f.min_x || toMM(p.x) > f.max_x) {
+                        sl->error = "Ein Objekt liegt außerhalb der Reichweite seiner Düse. Bitte das Objekt zur Bettmitte schieben.";
+                        return SL_RUN_ERROR;
+                    }
+            }
+        sl->filaments.tower = sl->wantTower || sl->filaments.twoNozzles();
+        if (sl->filaments.tower) addPrimeTower(layers, st, sl->filaments, contextPoints(sl->context.vars, "bed_exclude_area"));
     }
     sl->layerMask.assign(n2, 0);
     for (size_t li = 0; li < n2; ++li)

@@ -81,6 +81,6 @@ clang++ -std=c++17 -O2 -I Sources/SlicerEngine/include -I Sources/SlicerEngine -
 
 ## Grenzen
 
-- Mehrfarbdruck nur über eine Düse mit AMS: ein Filament pro Objekt oder Farbwechsel ab einer Höhe (kein Reinigungsturm, kein Bemalen, keine zweite Düse, nicht für P3C/H3C/H2C)
+- Mehrfarbdruck: ein Filament pro Objekt oder Farbwechsel ab einer Höhe, über das AMS oder mit beiden Düsen (X2D, H2D); kein Bemalen, nicht für P3C/H3C/H2C
 - Keine Brücken-Erkennung, kein Gap-Fill, kein Ironing, keine Baumstützen
 - Bambuddy-Warteschlange über die REST-API (statt virtuellem Drucker) ist noch nicht eingebaut

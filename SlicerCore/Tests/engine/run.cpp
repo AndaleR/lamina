@@ -25,12 +25,16 @@ int main(int argc, char** argv) {
     std::vector<sl_mesh*> meshes;
     std::string ctxDir;
     int objFil = 0, multi = 0;
+    bool tower = false;
+    std::string nozzles;
     auto rd = [](const std::string& p) { auto v = readFile(p.c_str()); return std::string(v.begin(), v.end()); };
     for (int i = 3; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--support") { s.support_enabled = 1; continue; }
         if (a == "--ctx") { ctxDir = argv[++i]; continue; }
         if (a == "--fil") { objFil = std::atoi(argv[++i]); continue; }
+        if (a == "--tower") { tower = true; continue; }
+        if (a == "--nozzles") { nozzles = argv[++i]; continue; } // je Filament eine Ziffer, z. B. 10
         if (a == "--multi") { multi = std::atoi(argv[++i]); continue; }
         if (a == "--change") {
             double z = 0; int f = 0;
@@ -80,11 +84,20 @@ int main(int argc, char** argv) {
         std::vector<sl_filament> fl(multi);
         std::vector<double> flush(multi * multi, 0.0);
         for (int i = 0; i < multi; ++i) {
-            fl[i] = {s.nozzle_temp + 5 * i, s.first_layer_nozzle_temp + 5 * i, 1.24, s.max_volumetric_speed, s.flow_ratio,
+            fl[i] = {};
+            sl_filament q = {s.nozzle_temp + 5 * i, s.first_layer_nozzle_temp + 5 * i, 1.24, s.max_volumetric_speed, s.flow_ratio,
                      s.fan_start_layer, s.fan_speed, s.fan_min_speed, s.fan_cooling_layer_time, s.min_layer_time,
-                     s.min_print_speed, 2.0, 55, fs.c_str(), fe.c_str()};
+                     s.min_print_speed, 2.0, 55, fs.c_str(), fe.c_str(),
+                     0, -1, nullptr, 0, 0, 0, 30, 10, 5};
+            fl[i] = q;
+            if (!nozzles.empty()) {
+                fl[i].nozzle = nozzles[i] - '0';
+                fl[i].nozzle_id = 1 - fl[i].nozzle; // X2D/H2D: physical_extruder_map 1,0
+                if (fl[i].nozzle == 1) { fl[i].min_x = 20.5; fl[i].max_x = 256; }
+            }
             for (int k = 0; k < multi; ++k) flush[i * multi + k] = i == k ? 0 : sl_flush_volume(colors[i % 4], colors[k % 4], 92, 1);
         }
+        sl_slicer_set_prime_tower(sl, tower);
         sl_slicer_set_filaments(sl, fl.data(), multi, flush.data(), cf.c_str());
     }
     int r = sl_slicer_run(sl, &s, startT.c_str(), endT.c_str());
