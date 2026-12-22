@@ -6,9 +6,12 @@ import SlicerEngine
 public struct SliceObject: Sendable {
     public let mesh: MeshModel
     public let transform: simd_double4x4
-    public init(mesh: MeshModel, transform: simd_double4x4) {
+    /// 0 = Hauptfilament, danach SliceSettings.extraFilaments
+    public let filament: Int
+    public init(mesh: MeshModel, transform: simd_double4x4, filament: Int = 0) {
         self.mesh = mesh
         self.transform = transform
+        self.filament = filament
     }
 }
 
@@ -32,6 +35,8 @@ public enum PathKind: Int, CaseIterable, Sendable {
 public struct PreviewPath: Sendable {
     public let kind: PathKind
     public let closed: Bool
+    /// Position in FilamentPlan.used
+    public let filament: Int
     public let points: [SIMD2<Float>]
 }
 
@@ -45,15 +50,29 @@ public final class SliceResult: @unchecked Sendable {
     public let filamentGrams: Double
     public let warnings: [String]
     public let gcode: Data
+    /// Verwendete Filamente (beim Slicen festgelegt)
+    public let plan: FilamentPlan
+    /// Verbrauch je Filament aus `plan`, einschließlich Spülen
+    public let usedGrams: [Double]
+    public let usedMeters: [Double]
+    /// Davon beim Filamentwechsel gespült
+    public let flushGrams: Double
+    public let filamentChanges: Int
 
-    fileprivate init(ptr: OpaquePointer) {
+    fileprivate init(ptr: OpaquePointer, plan: FilamentPlan) {
         self.ptr = ptr
+        self.plan = plan
+        let n = Int(sl_result_filament_count(ptr))
+        usedGrams = (0..<n).map { sl_result_filament_used_g(ptr, Int32($0)) }
+        usedMeters = (0..<n).map { sl_result_filament_used_mm(ptr, Int32($0)) / 1000 }
+        flushGrams = sl_result_flush_g(ptr)
+        filamentChanges = Int(sl_result_filament_changes(ptr))
         layerCount = Int(sl_result_layer_count(ptr))
         printTime = sl_result_print_time(ptr)
         filamentMeters = sl_result_filament_mm(ptr) / 1000
         filamentGrams = sl_result_filament_g(ptr)
         warnings = String(cString: sl_slicer_warnings(ptr))
-            .split(separator: "\n").map(String.init)
+            .split(separator: "\n").map(String.init) + plan.warnings
         var len = 0
         if let p = sl_result_gcode(ptr, &len), len > 0 {
             gcode = Data(bytes: p, count: len)
@@ -81,7 +100,9 @@ public final class SliceResult: @unchecked Sendable {
         public init() {}
 
         /// Alle Angaben aus den Einstellungen und dem Druckerprofil
-        public init(settings s: SliceSettings) {
+        public init(plan: FilamentPlan) {
+            let all = plan.used.map(\.settings)
+            let s = all[0] // ein Plan enthält immer mindestens ein Filament
             filamentType = s.filamentType
             filamentColor = s.filamentColor
             filamentTrayId = s.filamentTrayId
@@ -91,7 +112,7 @@ public final class SliceResult: @unchecked Sendable {
             if let r = s.resolvedProfile {
                 printerModelId = r.model.modelId
                 dualNozzle = r.extruderCount > 1
-                projectSettingsJSON = r.projectSettingsJSON(for: s)
+                projectSettingsJSON = r.projectSettingsJSON(for: all)
             }
         }
     }
@@ -102,6 +123,27 @@ public final class SliceResult: @unchecked Sendable {
         var outLen = 0
         var md5 = [CChar](repeating: 0, count: 33)
         let layers = layerCount
+        // Angaben je Filament; die C-Texte leben bis nach dem Aufruf
+        var texts: [UnsafeMutablePointer<CChar>?] = []
+        defer { texts.forEach { free($0) } }
+        func text(_ s: String) -> UnsafePointer<CChar>? {
+            let p = strdup(s)
+            texts.append(p)
+            return p.map { UnsafePointer($0) }
+        }
+        var fils: [sl_package_filament] = []
+        var masks: [UInt32] = []
+        if plan.isMulti {
+            for (i, u) in plan.used.enumerated() {
+                fils.append(sl_package_filament(type: text(u.settings.filamentType), color: text(u.settings.filamentColor),
+                                                tray_id: text(u.settings.filamentTrayId),
+                                                used_m: usedMeters.indices.contains(i) ? usedMeters[i] : 0,
+                                                used_g: usedGrams.indices.contains(i) ? usedGrams[i] : 0))
+            }
+            masks = (0..<layers).map { sl_result_layer_filament_mask(ptr, Int32($0)) }
+        }
+        var seqCount = 0
+        let seq = sl_result_filament_sequence(ptr, &seqCount)
         let rc: Int32 = o.filamentType.withCString { ft in
             o.filamentColor.withCString { color in
                 o.printerModelId.withCString { pmid in
@@ -109,6 +151,8 @@ public final class SliceResult: @unchecked Sendable {
                         (o.projectSettingsJSON ?? "").withCString { ps in
                           o.bedType.withCString { bed in
                             o.objectName.withCString { objName in
+                            return fils.withUnsafeBufferPointer { filBuf in
+                            masks.withUnsafeBufferPointer { maskBuf in
                             var info = sl_package_info(
                                 print_time_s: printTime, filament_g: filamentGrams,
                                 filament_m: filamentMeters, nozzle_diameter: o.nozzleDiameter,
@@ -119,10 +163,15 @@ public final class SliceResult: @unchecked Sendable {
                                 bbox_min_x: o.bboxMin.x, bbox_min_y: o.bboxMin.y,
                                 bbox_max_x: o.bboxMax.x, bbox_max_y: o.bboxMax.y,
                                 layer_count: Int32(layers), dual_nozzle: o.dualNozzle ? 1 : 0,
-                                bed_type: bed, object_name: objName)
+                                bed_type: bed, object_name: objName,
+                                filaments: filBuf.baseAddress, filament_count: Int32(filBuf.count),
+                                layer_masks: maskBuf.baseAddress,
+                                filament_sequence: seq, filament_sequence_count: seqCount)
                             return gcode.withUnsafeBytes { raw in
                                 sl_package_gcode3mf(raw.bindMemory(to: CChar.self).baseAddress, raw.count, &info,
                                                     &out, &outLen, &md5)
+                            }
+                            }
                             }
                             }
                           }
@@ -156,7 +205,7 @@ public final class SliceResult: @unchecked Sendable {
                 p.append(SIMD2(pts[(first + k) * 2], pts[(first + k) * 2 + 1]))
             }
             result.append(PreviewPath(kind: PathKind(rawValue: Int(pi.type)) ?? .innerWall,
-                                      closed: pi.closed != 0, points: p))
+                                      closed: pi.closed != 0, filament: Int(pi.filament), points: p))
         }
         return result
     }
@@ -181,14 +230,22 @@ public final class SliceJob: @unchecked Sendable {
     }
 
     /// Rechnet auf einem Hintergrund-Thread; der C++-Kern nutzt alle Kerne.
-    public func run(objects: [SliceObject], settings: SliceSettings) async throws -> SliceResult {
+    /// colorChanges: ab einer Höhe mit einem anderen Filament weiterdrucken.
+    public func run(objects: [SliceObject], settings: SliceSettings,
+                    colorChanges: [ColorChange] = []) async throws -> SliceResult {
         try await Task.detached(priority: .userInitiated) { [self] in
-            let context = settings.resolvedProfile?.gcodeContext(for: settings) ?? GcodeContext()
-            return try self.runBlocking(objects: objects, settings: settings, context: context)
+            let height = objects.map { $0.mesh.bounds(transformedBy: $0.transform).max.z }.max() ?? 0
+            let plan = FilamentPlan(settings: settings, objectFilaments: objects.map(\.filament),
+                                    changes: colorChanges, height: height)
+            return try self.runBlocking(objects: objects, plan: plan)
         }.value
     }
 
-    private func runBlocking(objects: [SliceObject], settings: SliceSettings, context: GcodeContext) throws -> SliceResult {
+    private func runBlocking(objects: [SliceObject], plan: FilamentPlan) throws -> SliceResult {
+        let all = plan.used.map(\.settings)
+        guard let settings = all.first else { throw SlicerError.slice("Kein Filament gewählt.") }
+        let profile = settings.resolvedProfile
+        let context = profile?.gcodeContext(for: all) ?? GcodeContext()
         guard let p = sl_slicer_create() else { throw SlicerError.slice("Speicher konnte nicht reserviert werden.") }
         lock.lock(); ptr = p; lock.unlock()
         var handedOver = false
@@ -196,9 +253,40 @@ public final class SliceJob: @unchecked Sendable {
             lock.lock(); ptr = nil; lock.unlock()
             if !handedOver { sl_slicer_destroy(p) }
         }
-        for o in objects {
+        for (i, o) in objects.enumerated() {
             var t = o.transform.flatColumns
             sl_slicer_add_object(p, o.mesh.ptr, &t)
+            sl_slicer_set_last_object_filament(p, Int32(plan.objectFilaments[i]))
+        }
+        if plan.isMulti {
+            guard let profile, settings.supportsMulticolor, !context.filamentChange.isEmpty else {
+                throw SlicerError.slice("Mehrfarbiger Druck wird für dieses Druckermodell noch nicht unterstützt.")
+            }
+            var texts: [UnsafeMutablePointer<CChar>?] = []
+            defer { texts.forEach { free($0) } }
+            func text(_ s: String) -> UnsafePointer<CChar>? {
+                let c = strdup(s)
+                texts.append(c)
+                return c.map { UnsafePointer($0) }
+            }
+            let list: [sl_filament] = all.map { s in
+                let r = s.resolvedProfile ?? profile
+                var f = sl_filament()
+                f.nozzle_temp = s.nozzleTemp; f.first_layer_nozzle_temp = s.firstLayerNozzleTemp
+                f.density = s.filamentDensity; f.max_volumetric_speed = s.maxVolumetricSpeed
+                f.flow_ratio = s.flowRatio
+                f.fan_start_layer = Int32(s.fanStartLayer); f.fan_speed = s.fanSpeed
+                f.fan_min_speed = s.fanMinSpeed; f.fan_cooling_layer_time = s.fanCoolingLayerTime
+                f.min_layer_time = s.minLayerTime; f.min_print_speed = s.minPrintSpeed
+                f.retract_length_toolchange = r.toolchangeRetraction
+                f.change_time_s = profile.filamentChangeTime
+                f.start_gcode = text(r.filamentStartTemplate)
+                f.end_gcode = text(r.filamentEndTemplate)
+                return f
+            }
+            let flush = profile.flushMatrix(all)
+            context.filamentChange.withCString { sl_slicer_set_filaments(p, list, Int32(list.count), flush, $0) }
+            for c in plan.changes { sl_slicer_add_color_change(p, c.z, Int32(c.filament)) }
         }
         var cs = settings.cValue
         context.vars.withCString { vars in
@@ -226,7 +314,7 @@ public final class SliceJob: @unchecked Sendable {
         // Anonyme C-Enums werden in Swift als Int-Konstanten importiert
         if Int(rc) == Int(SL_RUN_OK) {
             handedOver = true
-            return SliceResult(ptr: p)
+            return SliceResult(ptr: p, plan: plan)
         } else if Int(rc) == Int(SL_RUN_CANCELLED) {
             throw SlicerError.cancelled
         } else {

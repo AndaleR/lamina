@@ -1,3 +1,4 @@
+import SlicerKit
 import SwiftUI
 
 struct ObjectPanel: View {
@@ -34,10 +35,67 @@ struct ObjectPanel: View {
                 }
             }
 
+            if !model.objects.isEmpty && model.filamentCount > 1 {
+                colorChangeCard
+            }
+
             if let o = model.selected {
                 SelectedObjectCards(object: o, model: model)
             }
         }
+    }
+}
+
+private extension ObjectPanel {
+    var topHeight: Double { model.objects.map(\.size.z).max() ?? 0 }
+
+    var colorChangeCard: some View {
+        Card("Farbwechsel nach Höhe", symbol: "paintpalette") {
+            if !model.settings.supportsMulticolor {
+                Notice(text: "Mehrfarbiger Druck wird für dieses Druckermodell noch nicht unterstützt.")
+            }
+            if model.colorChanges.isEmpty {
+                Text("Ab einer Höhe mit einem anderen Filament weiterdrucken, zum Beispiel für farbige Schrift auf einem Schild. In der Vorschau geht das auch direkt an der gewählten Schicht.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(model.colorChanges) { c in
+                VStack(spacing: 8) {
+                    NumberRow(title: "Ab Höhe", value: Binding(
+                        get: { c.z },
+                        set: { v in update(c.id) { $0.z = v } }),
+                        unit: "mm", step: model.settings.layerHeight, range: 0.05...max(0.1, model.settings.maxHeight))
+                    HStack(spacing: 8) {
+                        FilamentSwatch(hex: model.filamentColor(c.filament), size: 18)
+                        MenuRow(title: "Filament", selection: Binding(
+                            get: { min(c.filament, model.filamentCount - 1) },
+                            set: { v in update(c.id) { $0.filament = v } }),
+                            options: Array(0..<model.filamentCount), label: { model.filamentName($0) })
+                        Button(role: .destructive) {
+                            model.colorChanges.removeAll { $0.id == c.id }
+                        } label: { Image(systemName: "trash") }
+                            .foregroundStyle(Theme.danger)
+                    }
+                    if c.z >= topHeight {
+                        Text("Liegt über dem höchsten Objekt und hat keine Wirkung.")
+                            .font(.caption).foregroundStyle(Theme.textTertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                RowDivider()
+            }
+            Button {
+                let z = model.colorChanges.last.map { min(topHeight, $0.z + 2) } ?? topHeight / 2
+                let next = model.colorChanges.last?.filament == 1 ? 0 : 1
+                model.addColorChange(z: (z * 100).rounded() / 100, filament: next)
+            } label: { Label("Farbwechsel hinzufügen", systemImage: "plus") }
+                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+        }
+    }
+
+    func update(_ id: UUID, _ change: (inout ColorChange) -> Void) {
+        guard let i = model.colorChanges.firstIndex(where: { $0.id == id }) else { return }
+        change(&model.colorChanges[i])
     }
 }
 
@@ -66,6 +124,9 @@ private struct ObjectRow: View {
                         .font(.caption).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 }
                 Spacer()
+                if model.filamentCount > 1 {
+                    FilamentSwatch(hex: model.filamentColor(object.filament), size: 16)
+                }
                 if !fits {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
                 }
@@ -87,6 +148,15 @@ private struct SelectedObjectCards: View {
     var body: some View {
         Card("Ausgewählt", symbol: "scope") {
             InputField(title: "Name", text: $object.name, capitalization: .sentences, monospaced: false)
+            if model.filamentCount > 1 {
+                HStack(spacing: 8) {
+                    FilamentSwatch(hex: model.filamentColor(object.filament), size: 18)
+                    MenuRow(title: "Filament", selection: Binding(
+                        get: { min(object.filament, model.filamentCount - 1) },
+                        set: { object.filament = $0; model.objectChanged() }),
+                        options: Array(0..<model.filamentCount), label: { model.filamentName($0) })
+                }
+            }
             HStack(spacing: 8) {
                 StatTile(value: String(format: "%.1f", object.size.x), label: "Breite mm", symbol: "arrow.left.and.right")
                 StatTile(value: String(format: "%.1f", object.size.y), label: "Tiefe mm", symbol: "arrow.up.and.down")

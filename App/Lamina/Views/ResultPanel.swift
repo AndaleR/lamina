@@ -45,14 +45,12 @@ struct ResultPanel: View {
                 StatTile(value: String(format: "%.2f m", r.filamentMeters), label: "Länge", symbol: "ruler")
                 StatTile(value: "\(r.layerCount)", label: "Schichten", symbol: "square.3.layers.3d")
             }
-            HStack(spacing: 10) {
-                FilamentSwatch(hex: model.settings.filamentColor, size: 16)
-                Text(model.settings.filamentTitle).font(.subheadline.weight(.medium))
-                Spacer()
-                Text("\(model.settings.printerModelInfo?.shortName ?? "") · \(model.settings.nozzle) mm")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
+            FilamentUseRows(result: r)
+            if r.plan.isMulti && r.filamentChanges > 30 {
+                Notice(text: "Jeder Farbwechsel spült Filament. Einfarbige Objekte einzeln nacheinander zu drucken spart hier viel Material und Zeit.",
+                       symbol: "leaf", tint: Theme.info)
             }
+            ValueRow(title: "Drucker", value: "\(model.settings.printerModelInfo?.shortName ?? "") · \(model.settings.nozzle) mm")
             ValueRow(title: "G-Code", value: ByteCountFormatter.string(fromByteCount: Int64(r.gcode.count), countStyle: .file))
         }
     }
@@ -89,6 +87,9 @@ struct ResultPanel: View {
         Card("Vorschau", symbol: "eye") {
             ToggleRow(title: "Nur aktuelle Schicht", isOn: $model.onlyCurrentLayer)
             ToggleRow(title: "Modelle einblenden", isOn: $model.showModelsInPreview)
+            if model.result?.plan.isMulti ?? false {
+                ToggleRow(title: "Nach Filament einfärben", isOn: $model.previewByFilament)
+            }
             RowDivider()
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(PathKind.allCases, id: \.self) { kind in
@@ -123,6 +124,26 @@ struct ResultPanel: View {
     private func swatch(_ k: PathKind) -> Color {
         let c = SceneCoordinator.color(for: k)
         return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z))
+    }
+}
+
+/// Verbrauch je Filament und Aufwand für Farbwechsel
+struct FilamentUseRows: View {
+    let result: SliceResult
+
+    var body: some View {
+        ForEach(Array(result.plan.used.enumerated()), id: \.offset) { i, u in
+            HStack(spacing: 10) {
+                FilamentSwatch(hex: u.settings.filamentColor, size: 16)
+                Text(u.settings.filamentTitle).font(.subheadline.weight(.medium)).lineLimit(1)
+                Spacer()
+                Text(String(format: "%.1f g", result.usedGrams.indices.contains(i) ? result.usedGrams[i] : 0))
+                    .font(.subheadline).monospacedDigit().foregroundStyle(Theme.textSecondary)
+            }
+        }
+        if result.plan.isMulti {
+            ValueRow(title: "Farbwechsel", value: String(format: "%d (%.1f g gespült)", result.filamentChanges, result.flushGrams))
+        }
     }
 }
 

@@ -387,14 +387,14 @@ void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
 
 // ---------------------------------------------------------------- Werkzeugwege einer Schicht
 
-void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s) {
+void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts) {
     Layer& L = layers[li];
     const double w = L.w;
     std::vector<ToolPath> out;
     Point64 pos(0, 0);
 
     // --- Skirt & Brim (nur erste Schicht)
-    if (li == 0) {
+    if (li == 0 && (parts & PART_BASE)) {
         Paths64 outer;
         for (const auto& isl : splitIslands(L.slice)) outer.push_back(isl.front());
         Paths64 base = Union(outer, L.support, FillRule::NonZero);
@@ -415,7 +415,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
     }
 
     // --- Stützen
-    if (!L.support.empty()) {
+    if (!L.support.empty() && (parts & PART_BASE)) {
         const double sp = w / std::clamp(s.support_density, 0.05, 1.0);
         Paths64 region = L.support;
         if (li == 0) { // erste Schicht dichter für Haftung
@@ -424,10 +424,12 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             orderLines(fillLines(region, 0, sp), SL_PATH_SUPPORT, sp * 1.6, region, pos, out);
         }
     }
-    if (!L.supportIface.empty()) {
+    if (!L.supportIface.empty() && (parts & PART_BASE)) {
         orderLines(fillLines(L.supportIface, 90, w * 1.2), SL_PATH_SUPPORT_INTERFACE, w * 3,
                    L.supportIface, pos, out);
     }
+
+    if (!(parts & PART_MODEL)) { L.paths = std::move(out); return; }
 
     // --- Was liegt darüber/darunter? (für Top/Bottom)
     const long n = static_cast<long>(layers.size());

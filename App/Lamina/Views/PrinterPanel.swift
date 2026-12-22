@@ -341,13 +341,7 @@ struct SendToPrinterSheet: View {
                         Card("Auftrag", symbol: "doc.richtext") {
                             ValueRow(title: "Name", value: model.exportName)
                             ValueRow(title: "Druckzeit", value: formatTime(r.printTime))
-                            HStack {
-                                Text("Filament").font(.subheadline).foregroundStyle(Theme.textSecondary)
-                                Spacer()
-                                FilamentSwatch(hex: model.settings.filamentColor, size: 14)
-                                Text(String(format: "%.0f g · %@", r.filamentGrams, model.settings.filamentTitle))
-                                    .font(.subheadline.weight(.medium))
-                            }
+                            FilamentUseRows(result: r)
                             ValueRow(title: "Drucker", value: "\(p.name) (\(p.shortModel))")
                             ValueRow(title: "Weg", value: p.connection.title)
                         }
@@ -358,7 +352,23 @@ struct SendToPrinterSheet: View {
                     }
                     switch phase {
                     case .confirm:
-                        if let p = model.printer {
+                        if let plan = model.result?.plan, plan.isMulti || plan.used.first?.index != 0 {
+                            let trays = model.trays(for: plan)
+                            Card("Filamente", symbol: "paintpalette.fill") {
+                                ForEach(Array(plan.used.enumerated()), id: \.offset) { i, u in
+                                    HStack(spacing: 8) {
+                                        FilamentSwatch(hex: u.settings.filamentColor, size: 16)
+                                        Text(u.settings.filamentTitle).font(.subheadline)
+                                        Spacer()
+                                        Text(trays[i]?.shortTitle ?? "kein Fach").font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(trays[i] == nil ? Theme.danger : .white)
+                                    }
+                                }
+                                if plan.isMulti {
+                                    Notice(text: "Mehrfarbiger Druck ist neu und noch nicht auf jedem Drucker erprobt. Bitte den ersten Farbwechsel am Drucker beobachten.")
+                                }
+                            }
+                        } else if let p = model.printer {
                             Card("Filament", symbol: "paintpalette.fill") {
                                 ValueRow(title: "Quelle", value: p.source == .ams ? (p.amsUnit == AMSTray.toolRackId ? "PrintTool \(p.amsSlot)" : "AMS \(String(UnicodeScalar(UInt8(65 + max(0, min(3, p.amsUnit))))))\(p.amsSlot)") : p.source.title)
                                 ValueRow(title: "Profil", value: model.settings.filamentTitle)
@@ -409,13 +419,13 @@ struct SendToPrinterSheet: View {
         guard let r = model.result, let printer = model.printer else { return }
         phase = .sending
         progress = 0
-        if let reason = await model.checkBeforePrint() {
+        if let reason = await model.checkBeforePrint(r.plan) {
             message = reason
             phase = .failed
             return
         }
         do {
-            var o = SliceResult.PackageOptions(settings: model.settings)
+            var o = SliceResult.PackageOptions(plan: r.plan)
             o.objectName = model.objects.count == 1 ? model.objects[0].name : "Druckplatte"
             let objs = model.objects
             if !objs.isEmpty {
@@ -423,9 +433,12 @@ struct SendToPrinterSheet: View {
                 o.bboxMax = SIMD2(objs.map(\.worldMax.x).max()!, objs.map(\.worldMax.y).max()!)
             }
             let pkg = try r.gcode3MF(o)
+            // Ein Auftrag nur mit dem Hauptfilament nutzt die Zuordnung aus den Druckoptionen
+            let ownTrays = r.plan.isMulti || r.plan.used.first?.index != 0
             let msg = try await BambuLANClient.print(
                 config: printer, accessCode: model.accessCode,
                 package: pkg.data, md5: pkg.md5, jobName: model.exportName,
+                trays: ownTrays ? model.trays(for: r.plan).compactMap { $0 } : nil,
                 progress: { f in Task { @MainActor in progress = f } })
             message = msg
             phase = msg.hasPrefix("Druck gestartet") || msg.hasPrefix("Druckbefehl gesendet") ? .done : .failed

@@ -109,6 +109,7 @@ typedef struct sl_path_info {
     uint32_t point_count;
     int32_t type;           // SL_PATH_*
     int32_t closed;
+    int32_t filament;       // 0-basiert
 } sl_path_info;
 
 void sl_settings_default(sl_settings* settings);
@@ -147,6 +148,31 @@ void sl_slicer_clear_objects(sl_slicer* slicer);
 // Kopiert das Mesh mit angewandter Transformation; das Mesh darf danach freigegeben werden.
 void sl_slicer_add_object(sl_slicer* slicer, const sl_mesh* mesh, const double transform[16]);
 
+// ---- Mehrere Filamente (eine Düse, Wechsel über das AMS) ----
+#define SL_MAX_FILAMENTS 16
+typedef struct sl_filament {
+    double nozzle_temp, first_layer_nozzle_temp;
+    double density, max_volumetric_speed, flow_ratio;
+    int fan_start_layer;
+    double fan_speed, fan_min_speed, fan_cooling_layer_time;
+    double min_layer_time, min_print_speed;
+    double retract_length_toolchange;   // mm
+    double change_time_s;               // Laden + Entladen (Zeitschätzung)
+    const char* start_gcode;            // Vorlagen, dürfen NULL sein
+    const char* end_gcode;
+} sl_filament;
+// Alle verwendeten Filamente. Filament 0 ist beim Start geladen. Ohne Aufruf (oder count < 2)
+// wird mit dem einen Filament aus sl_settings gedruckt.
+// flush_mm3: count*count Werte, Zeile = altes, Spalte = neues Filament.
+void sl_slicer_set_filaments(sl_slicer* slicer, const sl_filament* filaments, int count,
+                             const double* flush_mm3, const char* change_filament_gcode);
+// Filament des zuletzt hinzugefügten Objekts
+void sl_slicer_set_last_object_filament(sl_slicer* slicer, int filament);
+// Ab Höhe z (mm, Unterkante der Schicht) werden alle Objekte mit diesem Filament gedruckt
+void sl_slicer_add_color_change(sl_slicer* slicer, double z, int filament);
+// Spülmenge in mm³ nach der Formel von Bambu Studio (Farben als 0xRRGGBB)
+double sl_flush_volume(uint32_t from_rgb, uint32_t to_rgb, double nozzle_volume, int dual_dataset);
+
 // G-Code-Vorlagen des Druckers (Bambu-Studio-Syntax). Alle Felder dürfen NULL sein.
 // vars: eine Variable pro Zeile: name<TAB>wert1<0x1F>wert2…
 typedef struct sl_gcode_context {
@@ -178,12 +204,27 @@ const char* sl_result_gcode(const sl_slicer* slicer, size_t* length);
 double sl_result_print_time(const sl_slicer* slicer);   // Sekunden (Schätzung)
 double sl_result_filament_mm(const sl_slicer* slicer);
 double sl_result_filament_g(const sl_slicer* slicer);
+int sl_result_filament_count(const sl_slicer* slicer);
+double sl_result_filament_used_mm(const sl_slicer* slicer, int filament); // Druck + Spülen
+double sl_result_filament_used_g(const sl_slicer* slicer, int filament);
+double sl_result_flush_g(const sl_slicer* slicer);        // davon gespült
+int sl_result_filament_changes(const sl_slicer* slicer);
+uint32_t sl_result_layer_filament_mask(const sl_slicer* slicer, int layer);
+// Reihenfolge der geladenen Filamente (0-basiert), beginnend mit dem ersten
+const int* sl_result_filament_sequence(const sl_slicer* slicer, size_t* count);
 
 // ---------- Vorlagen ----------
 // Wertet eine Vorlage aus. Gibt 0 zurück und *out (mit sl_free freigeben) oder -1 und error.
 int sl_template_expand(const char* tpl, const char* vars, char** out, char* error, size_t error_capacity);
 
 // ---------- .gcode.3mf (Druckauftrag im Bambu-Format) ----------
+typedef struct sl_package_filament {
+    const char* type;
+    const char* color;
+    const char* tray_id;
+    double used_m, used_g;
+} sl_package_filament;
+
 typedef struct sl_package_info {
     double print_time_s;
     double filament_g;
@@ -202,6 +243,12 @@ typedef struct sl_package_info {
     int dual_nozzle;                    // X2D: 1 (Direktantrieb + Bowden)
     const char* bed_type;               // plate_1.json: textured_plate, hot_plate, cool_plate …
     const char* object_name;
+    // Mehrere Filamente (count < 2: es gelten die Einzelangaben oben)
+    const sl_package_filament* filaments;
+    int filament_count;
+    const uint32_t* layer_masks;        // layer_count Einträge: Bit f = Filament f in dieser Schicht
+    const int* filament_sequence;       // geladene Filamente in Reihenfolge, 0-basiert
+    size_t filament_sequence_count;
 } sl_package_info;
 
 // Verpackt G-Code als .gcode.3mf. *out mit sl_free freigeben. md5_hex: MD5 des G-Codes (Großbuchstaben).
