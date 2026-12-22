@@ -27,15 +27,16 @@ struct ResultPanel: View {
     }
 
     private func summary(_ r: SliceResult) -> some View {
-        Card("Druckauftrag", symbol: "clock.badge.checkmark") {
+        Card("Dein Druck") {
             if model.resultIsStale {
                 Notice(text: "Objekte oder Einstellungen wurden geändert – bitte neu slicen.",
                        symbol: "arrow.triangle.2.circlepath")
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(formatTime(r.printTime))
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .font(.system(size: 46, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
                 Text("geschätzte Druckzeit")
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
@@ -56,7 +57,7 @@ struct ResultPanel: View {
     }
 
     private var actions: some View {
-        Card("Ausgabe", symbol: "paperplane") {
+        Card {
             Button { sending = true } label: {
                 Label("An \(model.printer?.name ?? "Drucker") senden", systemImage: "paperplane.fill")
                     .frame(maxWidth: .infinity)
@@ -84,7 +85,7 @@ struct ResultPanel: View {
     }
 
     private var legend: some View {
-        Card("Vorschau", symbol: "eye") {
+        Card("Anzeige") {
             ToggleRow(title: "Nur aktuelle Schicht", isOn: $model.onlyCurrentLayer)
             ToggleRow(title: "Modelle einblenden", isOn: $model.showModelsInPreview)
             if model.result?.plan.isMulti ?? false {

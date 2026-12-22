@@ -9,8 +9,6 @@ import UniformTypeIdentifiers
 struct SettingsPanel: View {
     @Bindable var model: AppModel
     @State private var showGcode = false
-    @State private var showFilaments = false
-    @State private var addingFilament = false
     @State private var confirmReset = false
     /// Normal: was man pro Druck entscheidet. Experte: Feinabstimmung.
     @AppStorage("lamina.expertSettings") private var expert = false
@@ -20,11 +18,10 @@ struct SettingsPanel: View {
     var body: some View {
         VStack(spacing: 12) {
             modeSwitch
-            printerCard
             qualityCard
-            filamentCard
-            extraFilamentCard
             supportCard
+            plateCard
+            temperatureSection
 
             if expert { expertSections }
 
@@ -43,16 +40,6 @@ struct SettingsPanel: View {
             GcodeEditor(model: model)
                 .largeSheet()
         }
-        .sheet(isPresented: $showFilaments) {
-            FilamentPicker(model: model)
-                .largeSheet()
-        }
-        .sheet(isPresented: $addingFilament) {
-            FilamentPicker(model: model, onPick: { c in
-                model.addFilament(profile: c.profile, color: c.color.hasPrefix("#") ? String(c.color.prefix(7)) : nil)
-            })
-            .largeSheet()
-        }
         .confirmationDialog("Alle Werte auf das Profil „\(s.processTitle)“ mit „\(s.filamentTitle)“ zurücksetzen?",
                             isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Zurücksetzen", role: .destructive) { model.resetSettings() }
@@ -68,11 +55,6 @@ struct SettingsPanel: View {
                 Text("Experte").tag(true)
             }
             .pickerStyle(.segmented)
-            Text(expert
-                 ? "Alle Einstellungen, auch zur Feinabstimmung."
-                 : "Die Einstellungen, die man pro Druck entscheidet. Alles andere kommt aus dem Profil.")
-                .font(.caption)
-                .foregroundStyle(Theme.textSecondary)
         }
     }
 
@@ -133,127 +115,46 @@ struct SettingsPanel: View {
 
     }
 
-    // MARK: Drucker
+    // MARK: Platte und Düse
 
-    private var printerCard: some View {
-        let models = BambuProfiles.shared.models
+    private var plateCard: some View {
         let info = s.printerModelInfo
-        return Card("Drucker", symbol: "printer.fill") {
-            MenuRow(title: "Modell",
-                    selection: Binding(get: { s.printerModel },
-                                       set: { model.settings.selectPrinter($0) }),
-                    options: models.map(\.name),
-                    label: { $0.replacingOccurrences(of: "Bambu Lab ", with: "") })
-
-            if let info, info.nozzles.count > 1 {
-                HStack {
-                    Text("Düse").font(.subheadline)
-                    Spacer()
-                    Picker("Düse", selection: Binding(get: { s.nozzle },
-                                                      set: { model.settings.selectPrinter(s.printerModel, nozzle: $0) })) {
-                        ForEach(info.nozzles, id: \.self) { Text("\($0) mm").tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 230)
-                }
-            }
-
+        return Card("Platte und Düse") {
             MenuRow(title: "Druckplatte",
                     selection: Binding(get: { s.bedType }, set: { model.settings.applyBedType($0) }),
                     options: BedType.allCases.filter { info?.supports($0) ?? true },
                     label: { $0.title })
-
-            ValueRow(title: "Bauraum",
-                     value: String(format: "%.0f × %.0f × %.0f mm", s.bedSizeX, s.bedSizeY, s.maxHeight))
-
+            if let info, info.nozzles.count > 1 {
+                MenuRow(title: "Düsendurchmesser",
+                        selection: Binding(get: { s.nozzle },
+                                           set: { model.settings.selectPrinter(s.printerModel, nozzle: $0) }),
+                        options: info.nozzles, label: { "\($0.replacingOccurrences(of: ".", with: ",")) mm" })
+            }
+            if expert {
+                MenuRow(title: "Druckerprofil",
+                        selection: Binding(get: { s.printerModel }, set: { model.settings.selectPrinter($0) }),
+                        options: BambuProfiles.shared.models.map(\.name),
+                        label: { $0.replacingOccurrences(of: "Bambu Lab ", with: "") })
+            }
             if let p = model.printer, p.model != s.printerModel {
-                Notice(text: "Das Profil gehört zum \(s.printerModelInfo?.shortName ?? s.printerModel), der gewählte Drucker „\(p.name)“ ist ein \(p.shortModel).")
+                Notice(text: "Das Profil gehört zum \(info?.shortName ?? s.printerModel), der gewählte Drucker „\(p.name)“ ist ein \(p.shortModel).")
                 Button {
                     model.settings.selectPrinter(p.model)
-                } label: {
-                    Label("Profil an \(p.shortModel) anpassen", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                } label: { Label("An \(p.shortModel) anpassen", systemImage: "arrow.triangle.2.circlepath") }
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
             }
         }
     }
 
-    // MARK: Qualität
+    // MARK: Temperaturen
 
-    private var qualityCard: some View {
-        let processes = s.printerModelInfo?.variant(s.nozzle)?.processes ?? []
-        return Card("Qualität", symbol: "square.3.layers.3d") {
-            MenuRow(title: "Voreinstellung",
-                    selection: Binding(get: { s.processProfile }, set: { model.settings.applyProcess($0) }),
-                    options: processes.isEmpty ? [s.processProfile] : processes,
-                    label: { $0.components(separatedBy: " @").first ?? $0 })
-
-            HStack(spacing: 8) {
-                StatTile(value: String(format: "%.2f", s.layerHeight), label: "Schicht mm", symbol: "align.vertical.bottom")
-                StatTile(value: "\(s.wallCount)", label: "Wände", symbol: "square.dashed")
-                StatTile(value: "\(Int((s.infillDensity * 100).rounded())) %", label: "Infill", symbol: "squareshape.split.3x3")
+    private var temperatureSection: some View {
+        Disclosure("Temperaturen", symbol: "thermometer.medium",
+                   summary: "Düse \(Int(s.nozzleTemp))°, Bett \(Int(s.bedTemp))°") {
+            if s.extraFilaments.count > 0 {
+                Text("Gilt für \(s.filamentTitle). Die anderen Filamente nehmen ihre Profilwerte.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
             }
-
-            NumberRow(title: "Schichthöhe", value: $model.settings.layerHeight, unit: "mm", step: 0.02,
-                      range: 0.04...max(0.08, s.nozzleDiameter * 0.75))
-            PercentRow(title: "Infill-Dichte", value: $model.settings.infillDensity)
-            MenuRow(title: "Infill-Muster", selection: $model.settings.infillPattern,
-                    options: InfillPattern.allCases, label: { $0.title })
-            RowDivider()
-            IntRow(title: "Wandlinien", value: $model.settings.wallCount, range: 1...10)
-            IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
-            IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
-            if expert {
-                NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
-            }
-        }
-    }
-
-    // MARK: Filament
-
-    private var filamentCard: some View {
-        Card("Filament", symbol: "paintpalette.fill") {
-            Button { showFilaments = true } label: {
-                HStack(spacing: 12) {
-                    FilamentSwatch(hex: s.filamentColor, size: 30)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(s.filamentTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        HStack(spacing: 6) {
-                            Tag(text: s.filamentType)
-                            if !s.filamentVendor.isEmpty {
-                                Tag(text: s.filamentVendor, tint: Theme.textSecondary)
-                            }
-                            if s.filamentSource != .bambuStudio {
-                                Tag(text: s.filamentSource.rawValue,
-                                    tint: s.filamentSource == .user ? Theme.success : Theme.info)
-                            }
-                        }
-                    }
-                    Spacer()
-                    Text("Ändern").font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
-                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Theme.textTertiary)
-                }
-                .padding(10)
-                .background(Theme.cardRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            colorRows
-
-            if let r = s.resolvedProfile, r.extruderCount > 1 {
-                nozzleRow(r, selection: Binding(get: { r.extruder }, set: { model.settings.selectNozzle($0) }))
-            }
-
-            if s.bedTypeUnsuitable {
-                Notice(text: "Für dieses Filament ist „\(s.bedType.title)“ nicht vorgesehen.")
-            }
-
-            HStack(spacing: 8) {
-                StatTile(value: "\(Int(s.nozzleTemp))°", label: "Düse", symbol: "flame.fill", tint: Theme.danger)
-                StatTile(value: "\(Int(s.bedTemp))°", label: "Bett", symbol: "square.fill.on.square.fill", tint: Theme.warning)
-                StatTile(value: String(format: "%.0f", s.maxVolumetricSpeed), label: "mm³/s max.", symbol: "drop.fill", tint: Theme.info)
-            }
-
             NumberRow(title: "Düse", value: $model.settings.nozzleTemp, unit: "°C", step: 5, range: 150...350, digits: 0)
             NumberRow(title: "Bett", value: $model.settings.bedTemp, unit: "°C", step: 5, range: 0...120, digits: 0)
             if expert {
@@ -265,205 +166,83 @@ struct SettingsPanel: View {
         }
     }
 
-    // MARK: Weitere Filamente (mehrfarbig)
+    // MARK: Qualität
 
-    private var extraFilamentCard: some View {
-        // Fächer, die sich noch als weiteres Filament eignen
-        let used = Set(s.extraFilaments.compactMap(\.tray) + [model.printer?.trayRef].compactMap { $0 })
-        let free = model.printerTrays.filter { !$0.isExternal && $0.isKnownUnit && !$0.isToolRack && !used.contains($0.ref) }
-        return Card("Weitere Filamente", symbol: "swatchpalette") {
-            if s.supportsMulticolor {
-                Text(s.extraFilaments.isEmpty
-                     ? "Für mehrfarbige Drucke über das AMS: ein Filament pro Objekt oder Farbwechsel ab einer Höhe."
-                     : "Zuweisen im Tab „Objekte“: je Objekt oder als Farbwechsel nach Höhe.")
-                    .font(.footnote).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Notice(text: "Mehrfarbiger Druck wird für dieses Druckermodell noch nicht unterstützt.")
-            }
-            ForEach(Array(s.extraFilaments.enumerated()), id: \.element.id) { i, e in
-                extraFilamentRow(i, e)
-            }
-            if s.supportsMulticolor && !s.extraFilaments.isEmpty {
-                if twoNozzles {
-                    Text("Beide Düsen im Einsatz: Der Reinigungsturm wird immer mitgedruckt, weil die wartende Düse nachtropft.")
-                        .font(.footnote).foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    ToggleRow(title: "Reinigungsturm", subtitle: "saubere Farbwechsel, kostet etwas Material",
-                              isOn: $model.settings.primeTower)
-                }
-            }
-            if s.supportsMulticolor {
-                HStack(spacing: 8) {
-                    if !free.isEmpty {
-                        Menu {
-                            ForEach(free) { t in
-                                Button("\(t.shortTitle) · \(t.materialName)") { model.addFilament(from: t) }
-                            }
-                        } label: { Label("Aus dem Drucker", systemImage: "tray.and.arrow.down") }
-                            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                    }
-                    Button { addingFilament = true } label: { Label("Aus Profilen", systemImage: "plus") }
-                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                    Spacer()
-                }
-            }
+private struct QualityLevel: Identifiable {
+        let title: String, process: String, height: String
+        var id: String { process }
+    }
+
+    /// Fein, Standard, Schnell: passende Voreinstellungen des Druckers
+    private var levels: [QualityLevel] {
+        guard let v = s.printerModelInfo?.variant(s.nozzle) else { return [] }
+        func height(_ p: String) -> Double? { Double(p.prefix { $0.isNumber || $0 == "." }) }
+        let all = v.processes.compactMap { p in height(p).map { (name: p, h: $0) } }
+        guard let std = height(v.defaultProcess) else { return [] }
+        let nozzle = Double(s.nozzle) ?? 0.4
+        // Mitte: übliche halbe Düsenbreite, falls vorhanden
+        let mid = all.first { abs($0.h - nozzle / 2) < 0.001 && $0.name.contains("Standard") } ?? (name: v.defaultProcess, h: std)
+        var out: [QualityLevel] = []
+        func label(_ h: Double) -> String { h.formatted(.number.precision(.fractionLength(2))) + " mm" }
+        if let f = all.filter({ $0.h >= mid.h * 0.55 && $0.h < mid.h - 0.001 }).min(by: { $0.h < $1.h }) {
+            out.append(.init(title: "Fein", process: f.name, height: label(f.h)))
         }
-    }
-
-    private var twoNozzles: Bool {
-        guard let r = s.resolvedProfile, r.extruderCount > 1 else { return false }
-        return s.extraFilaments.contains { ($0.nozzle ?? r.mainExtruder) != r.extruder }
-    }
-
-    private func nozzleRow(_ r: ResolvedProfile, selection: Binding<Int>) -> some View {
-        MenuRow(title: "Düse", selection: selection, options: Array(0..<r.extruderCount), label: { r.nozzleTitle($0) })
-    }
-
-    private func extraFilamentRow(_ i: Int, _ e: ExtraFilament) -> some View {
-        HStack(spacing: 10) {
-            ColorPicker("Farbe", selection: Binding(
-                get: { Color(hexString: e.color) ?? .gray },
-                set: { c in changeExtra(e.id) { $0.color = c.hexString } }), supportsOpacity: false)
-                .labelsHidden()
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(i + 2) · \(e.title)").font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                Menu {
-                    ForEach(model.printerTrays.filter { !$0.isExternal && $0.isKnownUnit && !$0.isToolRack }) { t in
-                        Button("\(t.shortTitle) · \(t.materialName)") {
-                            changeExtra(e.id) { x in
-                                x.tray = t.ref
-                                x.nozzle = model.nozzle(of: t) ?? x.nozzle
-                                if let hex = t.colorHex { x.color = hex }
-                            }
-                        }
-                    }
-                } label: {
-                    Text(e.tray.map { "Fach \($0.shortTitle)" } ?? "Fach wählen")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(e.tray == nil ? Theme.warning : Theme.accent)
-                }
-                .disabled(model.printerTrays.isEmpty)
-                if let r = s.resolvedProfile, r.extruderCount > 1 {
-                    Menu {
-                        ForEach(0..<r.extruderCount, id: \.self) { n in
-                            Button(r.nozzleTitle(n)) { changeExtra(e.id) { $0.nozzle = n } }
-                        }
-                    } label: {
-                        Text(r.nozzleTitle(e.nozzle ?? r.mainExtruder))
-                            .font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
-                    }
-                }
-            }
-            Spacer()
-            Button(role: .destructive) { model.removeFilament(i + 1) } label: { Image(systemName: "trash") }
-                .foregroundStyle(Theme.danger)
+        out.append(.init(title: "Standard", process: mid.name, height: label(mid.h)))
+        if let q = all.filter({ $0.h > mid.h + 0.001 && $0.h <= mid.h * 1.45 }).max(by: { $0.h < $1.h }) {
+            out.append(.init(title: "Schnell", process: q.name, height: label(q.h)))
         }
-        .padding(10)
-        .background(Theme.cardRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        return out
     }
 
-    private func changeExtra(_ id: UUID, _ change: (inout ExtraFilament) -> Void) {
-        guard let i = model.settings.extraFilaments.firstIndex(where: { $0.id == id }) else { return }
-        change(&model.settings.extraFilaments[i])
-    }
-
-    /// Farbe wählen oder vom Drucker lesen
-    private var filamentColorBinding: Binding<Color> {
-        Binding(get: { Color(hexString: model.settings.filamentColor) ?? .gray },
-                set: { model.settings.filamentColor = $0.hexString })
-    }
-
-    @ViewBuilder private var colorRows: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Im Drucker").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                Spacer()
-                Button {
-                    Task { await model.refreshTrays() }
-                } label: {
-                    if model.filamentSyncBusy { ProgressView().controlSize(.small) }
-                    else { Label("Vom Drucker lesen", systemImage: "arrow.triangle.2.circlepath") }
-                }
-                .font(.footnote.weight(.medium))
-                .disabled(model.filamentSyncBusy || !model.printerReady)
-            }
-
-            if !model.printerReady {
-                Text("Zum Auslesen zuerst den Drucker im Tab „Drucker“ einrichten.")
-                    .font(.footnote).foregroundStyle(Theme.textTertiary)
-            } else if model.printerTrays.isEmpty && !model.filamentSyncBusy {
-                Text("Tippe auf „Vom Drucker lesen“, um die eingelegten Filamente zu sehen.")
-                    .font(.footnote).foregroundStyle(Theme.textTertiary)
-            }
-
-            if !model.printerTrays.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
-                    ForEach(model.printerTrays) { t in
-                        trayButton(t)
-                    }
-                }
-            }
-
-            if let m = model.filamentSyncMessage {
-                Text(m).font(.footnote).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !model.printerTraysRaw.isEmpty {
-                Button {
-                    #if canImport(UIKit)
-                    UIPasteboard.general.string = model.printerTraysRaw
-                    #endif
-                    model.filamentSyncMessage = "Fachdaten kopiert – bitte an den Entwickler schicken."
-                } label: {
-                    Label("Fachdaten kopieren", systemImage: "doc.on.doc")
-                        .font(.footnote)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.textSecondary)
-            }
-
-            HStack {
-                Text("Farbe für Vorschau").font(.footnote).foregroundStyle(Theme.textSecondary)
-                Spacer()
-                ColorPicker("Farbe", selection: filamentColorBinding, supportsOpacity: false)
-                    .labelsHidden()
-            }
-        }
-        .task {
-            if model.printerReady && model.printerTrays.isEmpty { await model.refreshTrays(silent: true) }
-        }
-    }
-
-    private func trayButton(_ t: AMSTray) -> some View {
-        let selected = model.isSelected(t)
-        return Button { model.useTray(t) } label: {
+    private var qualityCard: some View {
+        let processes = s.printerModelInfo?.variant(s.nozzle)?.processes ?? []
+        return Card("Qualität") {
             HStack(spacing: 8) {
-                FilamentSwatch(hex: t.colorHex ?? "#808080", size: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.shortTitle).font(.caption2.weight(.bold)).foregroundStyle(Theme.textSecondary)
-                    Text(t.materialName.isEmpty ? "Unbekannt" : t.materialName)
-                        .font(.footnote.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                ForEach(levels) { l in
+                    let on = s.processProfile == l.process
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { model.settings.applyProcess(l.process) }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Text(l.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            Text(l.height).font(.caption).foregroundStyle(on ? .white.opacity(0.9) : Theme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                        .background(on ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.cardRaised),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(PressStyle())
                 }
             }
-            .padding(8)
-            .background(Theme.cardRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))
+            .sensoryFeedback(.selection, trigger: s.processProfile)
+            if expert || !levels.contains(where: { $0.process == s.processProfile }) {
+                MenuRow(title: "Voreinstellung",
+                        selection: Binding(get: { s.processProfile }, set: { model.settings.applyProcess($0) }),
+                        options: processes.isEmpty ? [s.processProfile] : processes,
+                        label: { $0.components(separatedBy: " @").first ?? $0 })
+            }
+            if expert {
+                NumberRow(title: "Schichthöhe", value: $model.settings.layerHeight, unit: "mm", step: 0.02,
+                          range: 0.04...max(0.08, s.nozzleDiameter * 0.75))
+            }
+            RowDivider()
+            PercentRow(title: "Füllung", value: $model.settings.infillDensity)
+            MenuRow(title: "Füllmuster", selection: $model.settings.infillPattern,
+                    options: InfillPattern.allCases, label: { $0.title })
+            RowDivider()
+            IntRow(title: "Wandlinien", value: $model.settings.wallCount, range: 1...10)
+            if expert {
+                IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
+                IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
+                NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
+            }
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: Stützen & Haftung
 
     private var supportCard: some View {
-        Card("Stützen & Haftung", symbol: "building.columns") {
+        Card("Stützen und Haftung") {
             ToggleRow(title: "Stützstrukturen", subtitle: "für Überhänge", isOn: $model.settings.supportEnabled)
             if s.supportEnabled {
                 ToggleRow(title: "Nur auf der Druckplatte", isOn: $model.settings.supportBuildplateOnly)
@@ -487,7 +266,7 @@ struct SettingsPanel: View {
 
 // MARK: - Filamentauswahl
 
-private struct FilamentPicker: View {
+struct FilamentPicker: View {
     @Bindable var model: AppModel
     /// nil = Hauptfilament ändern
     var onPick: ((FilamentChoice) -> Void)?

@@ -150,6 +150,12 @@ public struct AMSTray: Sendable, Identifiable {
     /// Düse, zu der die Einheit gehört (0 = Hauptdüse, 1 = zweite Düse), nil = unbekannt
     public var extruder: Int?
     public var ref: TrayRef { TrayRef(amsId: amsId, slot: slot) }
+
+    public init(amsId: Int, slot: Int, colorHex: String?, type: String, trayInfoIdx: String, subBrand: String,
+                extruder: Int? = nil) {
+        self.amsId = amsId; self.slot = slot; self.colorHex = colorHex; self.type = type
+        self.trayInfoIdx = trayInfoIdx; self.subBrand = subBrand; self.extruder = extruder
+    }
     public var id: String { "\(amsId)-\(slot)" }
     public var isExternal: Bool { amsId >= 254 }
     public var isHT: Bool { amsId >= 128 && amsId < 254 }

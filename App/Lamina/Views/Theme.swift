@@ -23,7 +23,7 @@ enum Theme {
 
     static let accentGradient = LinearGradient(colors: [Color(hex: 0xFF9A3D), Color(hex: 0xF05A0F)],
                                                startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let radius: CGFloat = 16
+    static let radius: CGFloat = 20
 }
 
 extension Color {
@@ -86,17 +86,15 @@ struct Card<Content: View>: View {
                             .foregroundStyle(Theme.accent)
                             .frame(width: 18)
                     }
-                    Text(title.uppercased())
-                        .font(.caption.weight(.bold))
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.textSecondary)
+                    Text(title)
+                        .font(.system(.headline, design: .rounded))
                     Spacer(minLength: 0)
                     if let trailing { trailing }
                 }
             }
             content
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.hairline))
@@ -326,7 +324,16 @@ struct Notice: View {
 struct GlassBackground: ViewModifier {
     var radius: CGFloat = 22
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            classic(content)
+        }
+    }
+
+    private func classic(_ content: Content) -> some View {
         content
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .background(Theme.panel.opacity(0.55), in: RoundedRectangle(cornerRadius: radius, style: .continuous))

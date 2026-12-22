@@ -21,7 +21,6 @@ final class AppModel {
     var objects: [PlateObject] = []
     var selectedID: UUID?
     var mode: WorkMode = .prepare
-    var moveMode = false
 
     var settings: SliceSettings {
         didSet {
@@ -46,6 +45,7 @@ final class AppModel {
     }
 
     var alertMessage: String?
+    var recentFiles: [RecentFile] = RecentFiles.list()
     /// Erhöhen, um die Kamera zurückzusetzen
     var cameraResetToken = 0
 
@@ -372,6 +372,8 @@ final class AppModel {
     private static let selectedPrinterKey = "BambuPrinter.selected"
     private static let legacyPrinterKey = "BambuPrinter.v1"
     private var job: SliceJob?
+    private var layerPlayback: Task<Void, Never>?
+    private(set) var isPlayingLayers = false
     private static let settingsKey = "SliceSettings.v2"
 
     init() {
@@ -437,11 +439,12 @@ final class AppModel {
     }
 
     /// Sortiert nach Dateityp: STL direkt, 3MF über die Auswahl
-    func importFileData(_ files: [(name: String, data: Data)]) async {
+    func importFileData(_ files: [(name: String, data: Data)], remember: Bool = true) async {
         var stl: [(name: String, data: Data)] = []
         for f in files {
             let ext = (f.name as NSString).pathExtension.lowercased()
             let base = (f.name as NSString).deletingPathExtension
+            if remember { RecentFiles.remember(name: f.name, data: f.data) }
             if ext == "3mf" {
                 await open3MF(name: base, data: f.data)
             } else {
@@ -449,6 +452,7 @@ final class AppModel {
             }
         }
         if !stl.isEmpty { await importData(stl) }
+        if remember { recentFiles = RecentFiles.list() }
     }
 
     // MARK: 3MF
@@ -490,6 +494,7 @@ final class AppModel {
                 let name = file.entries.count == 1 ? fileName : entry.name
                 let obj = PlateObject(name: name, mesh: mesh,
                                       position: bedCenter)
+                if objects.isEmpty { cameraResetToken += 1 }
                 objects.append(obj)
                 selectedID = obj.id
             } catch {
@@ -511,6 +516,7 @@ final class AppModel {
                 }.value
                 let obj = PlateObject(name: item.name, mesh: mesh,
                                       position: bedCenter)
+                if objects.isEmpty { cameraResetToken += 1 }
                 objects.append(obj)
                 selectedID = obj.id
             } catch {
@@ -522,10 +528,11 @@ final class AppModel {
         invalidateResult()
     }
 
-    /// In der App mitgelieferte Testmodelle (Ordner Testmodelle)
-    var sampleModels: [URL] {
-        (Bundle.main.urls(forResourcesWithExtension: "stl", subdirectory: nil) ?? [])
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    /// Mitgeliefertes Testobjekt
+    func loadSample() async {
+        guard let url = Bundle.main.url(forResource: "Kugel", withExtension: "stl"),
+              let data = try? Data(contentsOf: url) else { return }
+        await importFileData([("Kugel.stl", data)], remember: false)
     }
 
     func duplicateSelected() {
@@ -541,6 +548,8 @@ final class AppModel {
         guard let id = selectedID else { return }
         objects.removeAll { $0.id == id }
         selectedID = objects.last?.id
+        if objects.isEmpty { deleteAll(); return }
+        cleanUpFilaments()
         invalidateResult()
     }
 
@@ -548,7 +557,10 @@ final class AppModel {
         objects.removeAll()
         selectedID = nil
         colorChanges = []
-        invalidateResult()
+        settings.extraFilaments = []
+        result = nil
+        resultIsStale = false
+        mode = .prepare
     }
 
     /// Einfache Reihen-Packung auf dem Bett, mittig ausgerichtet.
@@ -617,9 +629,10 @@ final class AppModel {
                 guard let self, self.job === job else { return }
                 self.result = r
                 self.resultIsStale = false
-                self.previewLayer = max(0, r.layerCount - 1)
+                self.previewLayer = 0
                 self.sliceState = .idle
                 self.mode = .preview
+                self.playLayers()
             } catch SlicerError.cancelled {
                 self?.sliceState = .idle
             } catch {
@@ -628,6 +641,33 @@ final class AppModel {
             }
             if self?.job === job { self?.job = nil }
         }
+    }
+
+    /// Lässt den Druck in der Vorschau Schicht für Schicht wachsen
+    func playLayers() {
+        layerPlayback?.cancel()
+        guard let r = result, r.layerCount > 1 else { return }
+        let last = r.layerCount - 1
+        let duration = min(3.0, 1.0 + Double(last) / 200)
+        let start = Date()
+        isPlayingLayers = true
+        layerPlayback = Task { [weak self] in
+            while !Task.isCancelled {
+                let t = min(1, Date().timeIntervalSince(start) / duration)
+                let eased = 1 - pow(1 - t, 2.2)
+                self?.previewLayer = Int((Double(last) * eased).rounded())
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if !Task.isCancelled { self?.isPlayingLayers = false }
+        }
+    }
+
+    /// Schicht von Hand wählen
+    func showLayer(_ i: Int) {
+        layerPlayback?.cancel()
+        isPlayingLayers = false
+        previewLayer = i
     }
 
     func cancelSlicing() {

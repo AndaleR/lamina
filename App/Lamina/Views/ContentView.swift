@@ -2,55 +2,45 @@ import SlicerKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum InspectorTab: String, CaseIterable, Identifiable {
-    case objects, settings, result, printer
+enum PanelTab: String, CaseIterable, Identifiable {
+    case colors = "Farben", print = "Druck", object = "Modell"
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .objects: return "Objekte"
-        case .settings: return "Profil"
-        case .result: return "Ergebnis"
-        case .printer: return "Drucker"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .objects: return "cube"
-        case .settings: return "slider.horizontal.3"
-        case .result: return "chart.bar.doc.horizontal"
-        case .printer: return "printer"
-        }
-    }
-
-    var selectedSymbol: String {
-        switch self {
-        case .objects: return "cube.fill"
-        case .settings: return "slider.horizontal.3"
-        case .result: return "chart.bar.doc.horizontal.fill"
-        case .printer: return "printer.fill"
-        }
-    }
 }
 
 struct ContentView: View {
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @State private var importing = false
     @State private var exporting = false
     @State private var sending = false
-    @State private var tab: InspectorTab = .objects
+    @State private var showPrinter = false
+    @State private var tab: PanelTab = .colors
     @State private var dropTargeted = false
+
+    @MainActor
+    init(model: AppModel? = nil, tab: PanelTab = .colors) {
+        _model = State(initialValue: model ?? AppModel())
+        _tab = State(initialValue: tab)
+    }
+
+    private var empty: Bool { model.objects.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderBar(model: model, tab: $tab, exporting: $exporting, sending: $sending)
-            HStack(spacing: 0) {
-                viewport
-                Inspector(model: model, tab: $tab, exporting: $exporting, sending: $sending)
-                    .frame(width: 410)
+            TopBar(model: model, exporting: $exporting, sending: $sending, showPrinter: $showPrinter, importing: $importing)
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    viewport
+                    if !empty {
+                        SidePanel(model: model, tab: $tab, exporting: $exporting, sending: $sending, showPrinter: $showPrinter)
+                            .frame(width: min(390, geo.size.width * 0.46))
+                            .padding([.trailing, .bottom], 12)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
             }
         }
+        .animation(.smooth(duration: 0.45), value: empty)
+        .animation(.smooth(duration: 0.3), value: model.mode)
         .background(Theme.canvas.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
@@ -66,59 +56,55 @@ struct ContentView: View {
                       defaultFilename: model.exportName) { res in
             if case .failure(let e) = res { model.alertMessage = e.localizedDescription }
         }
-        .sheet(isPresented: $sending) {
-            SendToPrinterSheet(model: model)
-        }
-        .sheet(item: $model.pending3MF) { _ in
-            ThreeMFPicker(model: model)
-        }
+        .sheet(isPresented: $sending) { SendToPrinterSheet(model: model) }
+        .sheet(isPresented: $showPrinter) { PrinterSheet(model: model) }
+        .sheet(item: $model.pending3MF) { _ in ThreeMFPicker(model: model) }
         .alert("Hinweis", isPresented: Binding(get: { model.alertMessage != nil },
                                                set: { if !$0 { model.alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.alertMessage ?? "")
         }
-        .onChange(of: model.mode) { _, newMode in
-            if newMode == .preview { tab = .result }
-        }
-        .onChange(of: model.selectedID) { _, id in
-            if id != nil && model.mode == .prepare { tab = .objects }
-        }
+        .sensoryFeedback(.success, trigger: model.mode) { _, new in new == .preview }
     }
 
-    // MARK: 3D-Ansicht mit schwebenden Bedienelementen
+    // MARK: 3D-Ansicht
 
     private var viewport: some View {
         ZStack {
             PlateSceneView(model: model)
                 .ignoresSafeArea(edges: .bottom)
+                .opacity(empty ? 0.45 : 1)
 
-            if model.objects.isEmpty {
-                dropHint
-            }
+            if empty {
+                StartScreen(model: model, importing: $importing)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else {
+                HStack {
+                    ToolRail(model: model, importing: $importing).padding(.leading, 16)
+                    Spacer()
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
 
-            HStack {
-                ToolRail(model: model, importing: $importing)
-                    .padding(.leading, 16)
-                Spacer()
-            }
-
-            VStack {
-                Spacer()
-                BottomHUD(model: model)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 18)
+                VStack {
+                    Spacer()
+                    BottomHUD(model: model, showColors: { tab = .colors })
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 18)
+                }
             }
         }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [10, 8]))
-                    .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Theme.accent, lineWidth: 3)
+                    .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 28))
                     .padding(14)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
+        .animation(.snappy(duration: 0.2), value: dropTargeted)
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { ["stl", "3mf"].contains($0.pathExtension.lowercased()) }
             guard !files.isEmpty else {
@@ -136,116 +122,108 @@ struct ContentView: View {
             return !items.isEmpty
         } isTargeted: { dropTargeted = $0 }
     }
-
-    private var dropHint: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "square.and.arrow.down.on.square")
-                .font(.system(size: 38, weight: .light))
-                .foregroundStyle(Theme.accent)
-            Text("Modell hierher ziehen")
-                .font(.title3.weight(.semibold))
-            Text("STL oder 3MF – oder über das Plus links importieren")
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 10) {
-                Button { importing = true } label: { Label("Datei öffnen", systemImage: "folder") }
-                    .buttonStyle(PrimaryButtonStyle())
-                if let first = model.sampleModels.first {
-                    Button {
-                        Task { await model.importFiles([first]) }
-                    } label: { Label("Testmodell", systemImage: "cube.box") }
-                        .buttonStyle(SecondaryButtonStyle())
-                }
-            }
-            .padding(.top, 4)
-        }
-        .padding(28)
-        .glass(radius: 26)
-    }
 }
 
 // MARK: - Kopfzeile
 
-private struct HeaderBar: View {
+private struct TopBar: View {
     @Bindable var model: AppModel
-    @Binding var tab: InspectorTab
     @Binding var exporting: Bool
     @Binding var sending: Bool
+    @Binding var showPrinter: Bool
+    @Binding var importing: Bool
+
+    private var fresh: Bool { model.result != nil && !model.resultIsStale }
 
     var body: some View {
-        HStack(spacing: 16) {
-            Wordmark()
-
-            ModeSwitch(mode: $model.mode, previewAvailable: model.result != nil)
-                .frame(maxWidth: .infinity)
-
-            PrinterChip(model: model, tab: $tab)
-
-            sliceControl
+        ZStack {
+            HStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    LayerMark().frame(width: 32, height: 32)
+                    Text("Lamina").font(.system(.title3, design: .rounded).weight(.bold))
+                }
+                Spacer()
+                PrinterChip(model: model, showPrinter: $showPrinter)
+                if !model.objects.isEmpty {
+                    mainAction
+                    moreMenu
+                }
+            }
+            if !model.objects.isEmpty {
+                ModeSwitch(mode: $model.mode, previewAvailable: model.result != nil)
+                    .transition(.opacity)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .background(Theme.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .animation(.snappy(duration: 0.3), value: fresh)
+        .animation(.snappy(duration: 0.3), value: model.isSlicing)
     }
 
-    @ViewBuilder
-    private var sliceControl: some View {
+    /// Immer genau ein nächster Schritt
+    @ViewBuilder private var mainAction: some View {
         if case .slicing(let p) = model.sliceState {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 4)
-                    Circle().trim(from: 0, to: max(0.02, p))
-                        .stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 0.1), value: p)
+            Button { model.cancelSlicing() } label: {
+                HStack(spacing: 10) {
+                    Text("\(Int(p * 100)) %").monospacedDigit().contentTransition(.numericText())
+                    Image(systemName: "xmark").font(.footnote.weight(.bold))
                 }
-                .frame(width: 26, height: 26)
-                Text("\(Int(p * 100)) %")
-                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                    .monospacedDigit()
-                    .frame(width: 44, alignment: .leading)
-                Button { model.cancelSlicing() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(SecondaryButtonStyle())
+                .font(.system(.body, design: .rounded).weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 128, height: 44)
+                .background(alignment: .leading) {
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.1))
+                        Rectangle().fill(Theme.accentGradient).frame(width: 128 * max(0.04, p))
+                            .animation(.linear(duration: 0.12), value: p)
+                    }
+                }
+                .clipShape(Capsule())
             }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Slicen abbrechen, \(Int(p * 100)) Prozent")
+        } else if fresh && model.printerReady {
+            big("Drucken", "paperplane.fill") { sending = true }
+        } else if fresh {
+            big("Drucker verbinden", "printer.fill") { showPrinter = true }
         } else {
-            HStack(spacing: 8) {
-                Button {
-                    model.slice()
-                } label: {
-                    Label(model.result != nil && !model.resultIsStale ? "Neu slicen" : "Slicen",
-                          systemImage: "square.3.layers.3d")
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(model.objects.isEmpty)
-
-                if model.result != nil && !model.resultIsStale {
-                    Button { sending = true } label: { Label("Drucken", systemImage: "paperplane.fill") }
-                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                        .disabled(!model.printerReady)
-                    Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .accessibilityLabel("G-Code exportieren")
-                }
-            }
+            big("Slicen", "square.3.layers.3d") { model.slice() }
         }
     }
-}
 
-/// Logo und Name
-private struct Wordmark: View {
-    var body: some View {
-        HStack(spacing: 10) {
-            LayerMark()
-                .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Lamina")
-                    .font(.system(.headline, design: .rounded).weight(.bold))
-                Text("Slicer für Bambu Lab")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textTertiary)
-            }
+    private func big(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(.body, design: .rounded).weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .frame(minWidth: 128, minHeight: 44)
+                .background(Theme.accentGradient, in: Capsule())
         }
+        .buttonStyle(PressStyle())
+        .hoverEffect(.lift)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button { importing = true } label: { Label("Modell hinzufügen", systemImage: "plus") }
+            if fresh {
+                Button { exporting = true } label: { Label("G-Code sichern", systemImage: "square.and.arrow.up") }
+                Button { model.slice() } label: { Label("Neu slicen", systemImage: "arrow.clockwise") }
+            }
+            Divider()
+            Button(role: .destructive) { withAnimation { model.deleteAll() } } label: {
+                Label("Platte leeren", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.08), in: Circle())
+        }
+        .disabled(model.isSlicing)
+        .accessibilityLabel("Mehr")
     }
 }
 
@@ -253,8 +231,7 @@ private struct Wordmark: View {
 struct LayerMark: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Theme.accentGradient)
+            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.accentGradient)
             VStack(spacing: 2.5) {
                 ForEach(0..<4, id: \.self) { i in
                     Capsule()
@@ -274,24 +251,23 @@ private struct ModeSwitch: View {
     @Namespace private var ns
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(WorkMode.allCases) { m in
                 let selected = mode == m
                 Button {
                     withAnimation(.snappy(duration: 0.25)) { mode = m }
                 } label: {
-                    Label(m.rawValue, systemImage: m == .prepare ? "cube.transparent" : "square.stack.3d.up")
+                    Text(m.rawValue)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
+                        .frame(height: 36)
                         .foregroundStyle(selected ? .white : Theme.textSecondary)
                         .background {
                             if selected {
-                                Capsule().fill(Theme.cardRaised)
-                                    .overlay(Capsule().strokeBorder(.white.opacity(0.1)))
-                                    .matchedGeometryEffect(id: "mode", in: ns)
+                                Capsule().fill(Color.white.opacity(0.16)).matchedGeometryEffect(id: "mode", in: ns)
                             }
                         }
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(m == .preview && !previewAvailable)
@@ -299,81 +275,66 @@ private struct ModeSwitch: View {
             }
         }
         .padding(4)
-        .background(Color.white.opacity(0.05), in: Capsule())
+        .background(Color.white.opacity(0.06), in: Capsule())
         .fixedSize()
     }
 }
 
-/// Aktiver Drucker mit Schnellwechsel
+/// Aktiver Drucker; tippen öffnet Auswahl und Verbindung
 private struct PrinterChip: View {
     @Bindable var model: AppModel
-    @Binding var tab: InspectorTab
+    @Binding var showPrinter: Bool
 
     var body: some View {
-        Menu {
-            Section("Drucker wählen") {
+        if model.printers.count > 1 {
+            Menu {
                 ForEach(model.printers) { p in
-                    Button {
-                        model.selectedPrinterID = p.id
-                    } label: {
-                        Label(p.name == p.shortModel ? p.name : "\(p.name) · \(p.shortModel)",
-                              systemImage: p.id == model.printer?.id ? "checkmark" : p.connection.symbol)
+                    Button { model.selectedPrinterID = p.id } label: {
+                        Label(p.name == p.shortModel ? p.name : "\(p.name) (\(p.shortModel))",
+                              systemImage: p.id == model.printer?.id ? "checkmark" : "printer")
                     }
                 }
-            }
-            Button {
-                tab = .printer
-            } label: {
-                Label("Drucker verwalten …", systemImage: "gearshape")
-            }
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "printer.fill")
-                        .font(.callout)
-                        .foregroundStyle(.white.opacity(0.9))
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 9, height: 9)
-                        .overlay(Circle().strokeBorder(Theme.panel, lineWidth: 2))
-                        .offset(x: 13, y: -13)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.printer?.name ?? "Kein Drucker")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Text(chipSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Theme.textTertiary)
-            }
-            .padding(.leading, 4)
-            .padding(.trailing, 10)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Divider()
+                Button { showPrinter = true } label: { Label("Drucker verwalten", systemImage: "gearshape") }
+            } label: { chip }
+        } else {
+            Button { showPrinter = true } label: { chip }.buttonStyle(PressStyle())
         }
     }
 
-    private var chipSubtitle: String {
-        let s = model.settings
-        let profile = "\(s.printerModelInfo?.shortName ?? "") · \(s.nozzle) mm"
-        guard let p = model.printer else { return profile }
-        if p.name == p.shortModel { return "\(s.nozzle) mm Düse" }
-        return profile
-    }
-
-    private var statusColor: Color {
-        guard model.printerReady else { return Theme.textTertiary }
-        guard let s = model.printerStatus else { return Theme.warning }
-        return s.isBusy ? Theme.info : Theme.success
+    private var chip: some View {
+        HStack(spacing: 9) {
+            Circle().fill(model.printerReady ? Theme.success : Theme.warning).frame(width: 9, height: 9)
+            Text(model.printer?.name ?? "Drucker").font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background(Color.white.opacity(0.08), in: Capsule())
+        .accessibilityLabel("Drucker \(model.printer?.name ?? ""), \(model.printerReady ? "eingerichtet" : "nicht eingerichtet")")
     }
 }
 
-// MARK: - Werkzeugleiste links
+private struct PrinterSheet: View {
+    @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView { PrinterPanel(model: model).padding(16).frame(maxWidth: 640).frame(maxWidth: .infinity) }
+                .background(Theme.panel)
+                .navigationTitle("Drucker")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } }
+                }
+        }
+        .preferredColorScheme(.dark)
+        .largeSheet()
+        .onDisappear { if model.printerReady { Task { await model.refreshTrays(silent: true) } } }
+    }
+}
+
+// MARK: - Werkzeuge
 
 private struct ToolRail: View {
     @Bindable var model: AppModel
@@ -381,244 +342,229 @@ private struct ToolRail: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            Button { importing = true } label: { Label("Importieren", systemImage: "plus") }
-                .buttonStyle(ToolButtonStyle())
-                .disabled(model.isSlicing)
-            Menu {
-                ForEach(model.sampleModels, id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent) {
-                        Task { await model.importFiles([url]) }
-                    }
-                }
-            } label: {
-                Label("Testmodelle", systemImage: "cube.box")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(.white.opacity(0.9))
+            if model.mode == .prepare {
+                Button { importing = true } label: { Label("Modell hinzufügen", systemImage: "plus") }
+                    .buttonStyle(ToolButtonStyle())
+                    .disabled(model.isSlicing)
+                Button { withAnimation(.smooth) { model.arrange() } } label: { Label("Anordnen", systemImage: "square.grid.2x2") }
+                    .buttonStyle(ToolButtonStyle())
             }
-            .disabled(model.isSlicing || model.sampleModels.isEmpty)
-
-            divider
-
-            Button { model.arrange() } label: { Label("Anordnen", systemImage: "square.grid.2x2") }
+            Button { model.cameraResetToken += 1 } label: { Label("Ansicht zurücksetzen", systemImage: "viewfinder") }
                 .buttonStyle(ToolButtonStyle())
-                .disabled(model.objects.isEmpty || model.mode != .prepare)
-            Button {
-                model.moveMode.toggle()
-            } label: { Label("Verschieben", systemImage: "hand.draw") }
-                .buttonStyle(ToolButtonStyle(active: model.moveMode && model.selected != nil))
-                .disabled(model.selected == nil || model.mode != .prepare)
-            Button { model.duplicateSelected() } label: { Label("Duplizieren", systemImage: "plus.square.on.square") }
-                .buttonStyle(ToolButtonStyle())
-                .disabled(model.selected == nil || model.mode != .prepare)
-            Button(role: .destructive) { model.deleteSelected() } label: { Label("Entfernen", systemImage: "trash") }
-                .buttonStyle(ToolButtonStyle())
-                .disabled(model.selected == nil || model.mode != .prepare)
-
-            divider
-
-            Button { model.cameraResetToken += 1 } label: {
-                Label("Ansicht zurücksetzen", systemImage: "camera.metering.center.weighted")
-            }
-            .buttonStyle(ToolButtonStyle())
         }
-        .padding(6)
-        .glass(radius: 28)
-    }
-
-    private var divider: some View {
-        Rectangle().fill(.white.opacity(0.1)).frame(width: 24, height: 1).padding(.vertical, 4)
+        .padding(5)
+        .glass(radius: 27)
     }
 }
-
-// MARK: - Anzeige unten
 
 private struct BottomHUD: View {
     @Bindable var model: AppModel
+    let showColors: () -> Void
 
     var body: some View {
-        if model.mode == .preview, let r = model.result, r.layerCount > 0 {
-            LayerScrubber(model: model, result: r)
-                .frame(maxWidth: 760)
-        } else if model.mode == .prepare && model.moveMode && model.selected != nil {
-            Label("Objekt mit einem Finger auf dem Bett verschieben", systemImage: "hand.draw")
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-                .glass(radius: 22)
-        } else if !model.objects.isEmpty {
-            PlateSummary(model: model)
+        ZStack {
+            if model.mode == .preview, let r = model.result, r.layerCount > 0 {
+                LayerScrubber(model: model, result: r, showColors: showColors)
+                    .frame(maxWidth: 720)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let o = model.selected {
+                ObjectBar(model: model, object: o)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.smooth(duration: 0.3), value: model.selectedID)
     }
 }
 
-/// Zusammenfassung der Platte im Vorbereiten-Modus
-private struct PlateSummary: View {
+/// Die häufigsten Handgriffe am ausgewählten Objekt
+private struct ObjectBar: View {
     let model: AppModel
+    let object: PlateObject
+
+    private var fits: Bool {
+        object.fits(bedX: model.settings.bedSizeX, bedY: model.settings.bedSizeY, maxZ: model.settings.maxHeight)
+    }
 
     var body: some View {
-        let s = model.settings
-        HStack(spacing: 16) {
-            item(symbol: "printer", text: "\(s.printerModelInfo?.shortName ?? s.printerModel) · \(s.nozzle) mm")
-            sep
-            HStack(spacing: 8) {
-                FilamentSwatch(hex: s.filamentColor, size: 14)
-                Text(s.filamentTitle).font(.subheadline.weight(.medium))
+        VStack(spacing: 10) {
+            if !fits {
+                Label("Das Objekt ragt über die Druckplatte hinaus.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(Theme.warning)
+                    .padding(.horizontal, 14).padding(.vertical, 8).glass(radius: 16)
             }
-            sep
-            item(symbol: "square.3.layers.3d", text: s.processTitle)
-            sep
-            item(symbol: "cube", text: "\(model.objects.count) \(model.objects.count == 1 ? "Objekt" : "Objekte")")
-            if !model.allObjectsFit {
-                Label("außerhalb", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.danger)
+            HStack(spacing: 2) {
+                action("Kippen", "rotate.3d") { turn(\.x) }
+                action("Drehen", "rotate.right") { turn(\.z) }
+                action("Duplizieren", "plus.square.on.square") { model.duplicateSelected() }
+                action("Entfernen", "trash", tint: Theme.danger) { model.deleteSelected() }
             }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .glass(radius: 22)
-    }
-
-    private func item(symbol: String, text: String) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol).foregroundStyle(Theme.textTertiary)
-            Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
+            .padding(5)
+            .glass(radius: 24)
         }
     }
 
-    private var sep: some View { Circle().fill(.white.opacity(0.2)).frame(width: 4, height: 4) }
+    private func turn(_ axis: WritableKeyPath<SIMD3<Double>, Double>) {
+        var r = object.rotation
+        r[keyPath: axis] += 90
+        if r[keyPath: axis] > 180 { r[keyPath: axis] -= 360 }
+        object.rotation = r
+        model.objectChanged()
+    }
+
+    private func action(_ title: String, _ symbol: String, tint: Color = .white, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                Text(title).font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(tint)
+            .frame(width: 82, height: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
 }
 
 /// Schicht-Regler der Vorschau
 private struct LayerScrubber: View {
     @Bindable var model: AppModel
     let result: SliceResult
+    let showColors: () -> Void
 
     var body: some View {
         let maxLayer = result.layerCount - 1
         let current = min(model.previewLayer, maxLayer)
-        VStack(spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Schicht")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                Text("\(current + 1)")
-                    .font(.system(.title2, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                Text("/ \(result.layerCount)")
-                    .font(.system(.subheadline, design: .rounded))
-                    .foregroundStyle(Theme.textSecondary)
-                    .monospacedDigit()
-                Spacer()
-                Text(String(format: "Z %.2f mm", result.layerZ(current)))
-                    .font(.system(.subheadline, design: .rounded).weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.accent)
-            }
-            HStack(spacing: 12) {
-                Button { model.previewLayer = max(0, current - 1) } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(ToolButtonStyle())
-                Slider(value: Binding(get: { Double(current) },
-                                      set: { model.previewLayer = Int($0.rounded()) }),
-                       in: 0...Double(max(1, maxLayer)), step: 1)
-                    .tint(Theme.accent)
-                Button { model.previewLayer = min(maxLayer, current + 1) } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(ToolButtonStyle())
-                Button {
-                    model.onlyCurrentLayer.toggle()
-                } label: { Label("Nur diese Schicht", systemImage: "square.2.layers.3d.top.filled") }
-                    .buttonStyle(ToolButtonStyle(active: model.onlyCurrentLayer))
-                if model.filamentCount > 1 && current > 0 && model.settings.supportsMulticolor {
-                    Menu {
-                        ForEach(0..<model.filamentCount, id: \.self) { i in
-                            Button(model.filamentName(i)) {
-                                // Unterkante dieser Schicht = Oberkante der vorherigen
-                                model.addColorChange(z: result.layerZ(current - 1), filament: i)
-                            }
-                        }
-                    } label: { Label("Farbwechsel ab hier", systemImage: "paintpalette") }
-                        .buttonStyle(ToolButtonStyle())
+        HStack(spacing: 14) {
+            Button { model.playLayers() } label: { Label("Abspielen", systemImage: "play.fill") }
+                .buttonStyle(ToolButtonStyle(active: model.isPlayingLayers))
+            VStack(spacing: 2) {
+                HStack {
+                    Text("Schicht \(current + 1) von \(result.layerCount)").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(result.layerZ(current).formatted(.number.precision(.fractionLength(1)))) mm")
+                        .font(.subheadline).foregroundStyle(Theme.textSecondary)
                 }
+                .monospacedDigit()
+                Slider(value: Binding(get: { Double(current) }, set: { model.showLayer(Int($0.rounded())) }),
+                       in: 0...Double(max(1, maxLayer)), step: 1)
+            }
+            Button { model.onlyCurrentLayer.toggle() } label: {
+                Label("Nur diese Schicht", systemImage: "square.2.layers.3d.top.filled")
+            }
+            .buttonStyle(ToolButtonStyle(active: model.onlyCurrentLayer))
+            if current > 0 && model.settings.supportsMulticolor {
+                // Unterkante dieser Schicht = Oberkante der vorherigen
+                PickMenu(model: model, trays: model.printerTrays.filter { $0.isKnownUnit }, pick: { p in
+                    model.addColorChange(z: result.layerZ(current - 1), pick: p)
+                    showColors()
+                    withAnimation { model.mode = .prepare }
+                }, fromProfiles: nil) {
+                    Image(systemName: "paintpalette.fill").font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Ab dieser Schicht andere Farbe")
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .glass(radius: 24)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glass(radius: 28)
     }
 }
 
-// MARK: - Seitenleiste rechts
+// MARK: - Seitenbereich
 
-private struct Inspector: View {
+private struct SidePanel: View {
     @Bindable var model: AppModel
-    @Binding var tab: InspectorTab
+    @Binding var tab: PanelTab
     @Binding var exporting: Bool
     @Binding var sending: Bool
+    @Binding var showPrinter: Bool
+    @Namespace private var ns
 
     var body: some View {
         VStack(spacing: 0) {
-            tabBar
+            if model.mode == .prepare { tabs }
             ScrollView {
-                VStack(spacing: 12) {
-                    switch tab {
-                    case .objects: ObjectPanel(model: model)
-                    case .settings: SettingsPanel(model: model)
-                    case .result: ResultPanel(model: model, exporting: $exporting, sending: $sending)
-                    case .printer: PrinterPanel(model: model)
+                Group {
+                    if model.mode == .preview {
+                        ResultPanel(model: model, exporting: $exporting, sending: $sending)
+                    } else {
+                        switch tab {
+                        case .colors: FilamentPanel(model: model, showPrinter: $showPrinter)
+                        case .print: SettingsPanel(model: model)
+                        case .object: ObjectPanel(model: model)
+                        }
                     }
                 }
-                .padding(14)
+                .padding(12)
+                .transition(.opacity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
         }
         .background(Theme.panel)
-        .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1) }
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Theme.hairline))
     }
 
-    private var tabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(InspectorTab.allCases) { t in
-                let selected = tab == t
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(PanelTab.allCases) { t in
+                let on = tab == t
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) { tab = t }
+                    withAnimation(.snappy(duration: 0.25)) { tab = t }
                 } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: selected ? t.selectedSymbol : t.symbol)
-                            .font(.system(size: 17, weight: .medium))
-                            .frame(height: 20)
-                        Text(t.title).font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(selected ? Theme.accent.opacity(0.12) : .clear,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(alignment: .topTrailing) { badge(for: t) }
+                    Text(t.rawValue)
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundStyle(on ? .white : Theme.textSecondary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background {
+                            if on {
+                                Capsule().fill(Color.white.opacity(0.14)).matchedGeometryEffect(id: "tab", in: ns)
+                            }
+                        }
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(8)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-    }
-
-    @ViewBuilder
-    private func badge(for t: InspectorTab) -> some View {
-        switch t {
-        case .objects where !model.objects.isEmpty:
-            Text("\(model.objects.count)")
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Theme.accent, in: Capsule())
-                .foregroundStyle(.white)
-                .offset(x: -14, y: 2)
-        case .result where model.resultIsStale:
-            Circle().fill(Theme.warning).frame(width: 8, height: 8).offset(x: -18, y: 6)
-        default:
-            EmptyView()
-        }
+        .padding(4)
+        .background(Color.white.opacity(0.05), in: Capsule())
+        .padding([.horizontal, .top], 12)
     }
 }
+
+// MARK: - Vorschau in Xcode
+
+#if DEBUG
+extension AppModel {
+    /// Zwei Kugeln mit gefülltem AMS, nur für die Xcode-Vorschau
+    static func demo(objects count: Int = 1, change: Bool = false, slice doSlice: Bool = false) -> AppModel {
+        let m = AppModel()
+        m.settings = .standard(printer: "Bambu Lab X2D")
+        guard count > 0 else { return m }
+        m.printerTrays = [
+            AMSTray(amsId: 0, slot: 0, colorHex: "#F2F2F2", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 1),
+            AMSTray(amsId: 0, slot: 1, colorHex: "#00AE42", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 1),
+            AMSTray(amsId: 0, slot: 2, colorHex: "#0A6CFF", type: "PETG", trayInfoIdx: "GFG00", subBrand: "PETG Basic", extruder: 1),
+            AMSTray(amsId: 0, slot: 3, colorHex: "#FFC72C", type: "PLA", trayInfoIdx: "GFA01", subBrand: "PLA Matte", extruder: 1),
+            AMSTray(amsId: 128, slot: 0, colorHex: "#C52C18", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 0)
+        ]
+        Task {
+            for _ in 0..<count { await m.loadSample() }
+            m.paint(.tray(m.printerTrays[1]), targets: m.objects)
+            if count > 1 { m.paint(.tray(m.printerTrays[4]), targets: [m.objects[1]]) }
+            if change { m.addColorChange(z: 14, pick: .tray(m.printerTrays[4])) }
+            if doSlice { m.slice() }
+        }
+        return m
+    }
+}
+
+#Preview("Start", traits: .landscapeLeft) { ContentView(model: .demo(objects: 0)) }
+#Preview("Farbwechsel", traits: .landscapeLeft) { ContentView(model: .demo(change: true)) }
+#Preview("Zwei Objekte", traits: .landscapeLeft) { ContentView(model: .demo(objects: 2)) }
+#Preview("Druck", traits: .landscapeLeft) { ContentView(model: .demo(), tab: .print) }
+#Preview("Vorschau", traits: .landscapeLeft) { ContentView(model: .demo(change: true, slice: true)) }
+#endif
