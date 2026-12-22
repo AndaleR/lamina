@@ -249,6 +249,7 @@ struct Object3mf {
     std::vector<uint32_t> tri;
     std::vector<Component> comps;
     bool hasMesh = false;
+    std::string name;
 };
 
 struct BuildItem {
@@ -298,6 +299,7 @@ ModelFile parseModel(const std::string& xml) {
             }
         } else if (n == "object") {
             cur = &mf.objects[inum(t.attr("id"))];
+            cur->name = unescape(t.attr("name"));
             if (t.selfClosing) cur = nullptr;
         } else if (n == "mesh" && cur) {
             cur->hasMesh = true;
@@ -330,6 +332,7 @@ struct sl_3mf {
         std::vector<float> tris;
     };
     std::vector<Item> items;
+    std::string project; // Metadata/lamina_project.json
 };
 
 namespace {
@@ -460,11 +463,20 @@ extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, siz
         if (build.empty()) // ohne <build>: alle Objekte ohne Eltern nehmen
             for (const auto& kv : mf->objects) build.push_back({kv.first, Affine()});
 
+        auto result = std::make_unique<sl_3mf>();
+        const char* const projectPath = "Metadata/lamina_project.json";
+        if (zip.has(projectPath) && zip.read(projectPath, result->project, err) && !result->project.empty()) {
+            // Eigenes Projekt: Netze unverändert übernehmen, die Anordnung steht in der Projektdatei
+            build.clear();
+            for (const auto& kv : mf->objects) build.push_back({kv.first, Affine()});
+        } else {
+            result->project.clear();
+        }
+
         // Einheit (z. B. Zoll) zuletzt auf das Gesamtergebnis anwenden
         Affine unitT;
         unitT.m[0] = unitT.m[4] = unitT.m[8] = mf->unit;
 
-        auto result = std::make_unique<sl_3mf>();
         int counter = 0;
         for (const auto& bi : build) {
             sl_3mf::Item item;
@@ -472,7 +484,12 @@ extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, siz
             if (item.tris.empty()) continue;
             ++counter;
             auto n = names.find(bi.objectId);
-            item.name = n != names.end() && !n->second.empty() ? n->second : "Objekt " + std::to_string(counter);
+            item.name = n != names.end() && !n->second.empty() ? n->second : std::string();
+            if (item.name.empty()) {
+                auto o = mf->objects.find(bi.objectId);
+                if (o != mf->objects.end()) item.name = o->second.name;
+            }
+            if (item.name.empty()) item.name = "Objekt " + std::to_string(counter);
             auto p = plates.find(bi.objectId);
             item.plate = p != plates.end() ? p->second : 0;
             result->items.push_back(std::move(item));
@@ -495,6 +512,7 @@ extern "C" const char* sl_3mf_object_name(const sl_3mf* f, int i) {
 extern "C" int sl_3mf_object_plate(const sl_3mf* f, int i) {
     return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].plate : 0;
 }
+extern "C" const char* sl_3mf_project(const sl_3mf* f) { return f && !f->project.empty() ? f->project.c_str() : nullptr; }
 extern "C" size_t sl_3mf_object_triangle_count(const sl_3mf* f, int i) {
     return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].tris.size() / 9 : 0;
 }

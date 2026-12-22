@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -399,3 +400,103 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
 }
 
 extern "C" void sl_free(void* p) { std::free(p); }
+
+// ------------------------------------------------------------------ 3MF schreiben (Projekte)
+
+namespace {
+
+struct VertexKey {
+    float x, y, z;
+    bool operator==(const VertexKey& o) const { return x == o.x && y == o.y && z == o.z; }
+};
+struct VertexHash {
+    size_t operator()(const VertexKey& k) const {
+        uint32_t b[3];
+        std::memcpy(b, &k, sizeof b);
+        uint64_t h = b[0] * 0x9E3779B97F4A7C15ull;
+        h = (h ^ (h >> 29) ^ b[1]) * 0xBF58476D1CE4E5B9ull;
+        h = (h ^ (h >> 32) ^ b[2]) * 0x94D049BB133111EBull;
+        return static_cast<size_t>(h ^ (h >> 31));
+    }
+};
+
+void writeMesh(std::string& xml, const std::vector<float>& tris) {
+    std::unordered_map<VertexKey, uint32_t, VertexHash> ids;
+    std::vector<uint32_t> index;
+    index.reserve(tris.size() / 3);
+    ids.reserve(tris.size() / 12);
+    char buf[128];
+    xml += "   <mesh>\n    <vertices>\n";
+    for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const VertexKey k{tris[i] + 0.0f, tris[i + 1] + 0.0f, tris[i + 2] + 0.0f}; // -0 wird 0
+        const auto r = ids.emplace(k, static_cast<uint32_t>(ids.size()));
+        index.push_back(r.first->second);
+        if (!r.second) continue;
+        std::snprintf(buf, sizeof buf, "     <vertex x=\"%.9g\" y=\"%.9g\" z=\"%.9g\"/>\n", k.x, k.y, k.z);
+        xml += buf;
+    }
+    xml += "    </vertices>\n    <triangles>\n";
+    for (size_t i = 0; i + 2 < index.size(); i += 3) {
+        // Flächen ohne Ausdehnung sind im 3MF nicht erlaubt
+        if (index[i] == index[i + 1] || index[i + 1] == index[i + 2] || index[i] == index[i + 2]) continue;
+        std::snprintf(buf, sizeof buf, "     <triangle v1=\"%u\" v2=\"%u\" v3=\"%u\"/>\n", index[i], index[i + 1], index[i + 2]);
+        xml += buf;
+    }
+    xml += "    </triangles>\n   </mesh>\n";
+}
+
+} // namespace
+
+extern "C" int sl_3mf_write(const sl_mesh* const* meshes, const char* const* names, int meshCount,
+                            const int32_t* itemMeshes, const double* itemTransforms, int itemCount,
+                            const char* projectJson, uint8_t** out, size_t* outLen) {
+    if (!meshes || meshCount <= 0 || !itemMeshes || !itemTransforms || itemCount <= 0 || !out || !outLen) return -1;
+    try {
+        std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<model unit=\"millimeter\" xml:lang=\"de-DE\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n"
+            " <metadata name=\"Application\">Lamina</metadata>\n <resources>\n";
+        for (int i = 0; i < meshCount; ++i) {
+            if (!meshes[i]) return -1;
+            xml += "  <object id=\"" + std::to_string(i + 1) + "\" type=\"model\" name=\"" + xmlEscape(names ? names[i] : "") + "\">\n";
+            writeMesh(xml, meshes[i]->m.tris);
+            xml += "  </object>\n";
+        }
+        xml += " </resources>\n <build>\n";
+        for (int i = 0; i < itemCount; ++i) {
+            if (itemMeshes[i] < 0 || itemMeshes[i] >= meshCount) return -1;
+            const double* t = itemTransforms + 16 * i;
+            xml += "  <item objectid=\"" + std::to_string(itemMeshes[i] + 1) + "\" transform=\"";
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 3; ++r) {
+                    char buf[40];
+                    std::snprintf(buf, sizeof buf, c || r ? " %.9g" : "%.9g", t[c * 4 + r]);
+                    xml += buf;
+                }
+            xml += "\"/>\n";
+        }
+        xml += " </build>\n</model>\n";
+
+        ZipWriter zip;
+        zip.add("[Content_Types].xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n"
+                " <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n"
+                " <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n"
+                " <Default Extension=\"json\" ContentType=\"application/json\"/>\n</Types>\n");
+        zip.add("_rels/.rels",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n"
+                " <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel-1\" "
+                "Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n</Relationships>\n");
+        zip.add("3D/3dmodel.model", xml, true);
+        if (projectJson && *projectJson) zip.add("Metadata/lamina_project.json", projectJson, true);
+        zip.finish();
+        *out = static_cast<uint8_t*>(std::malloc(zip.out.size()));
+        if (!*out) return -1;
+        std::memcpy(*out, zip.out.data(), zip.out.size());
+        *outLen = zip.out.size();
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}

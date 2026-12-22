@@ -18,7 +18,7 @@ struct StartScreen: View {
             .multilineTextAlignment(.center)
 
             HStack(spacing: 16) {
-                StartTile(title: "Datei öffnen", text: "STL oder 3MF", prominent: true) {
+                StartTile(title: "Datei öffnen", text: "STL, 3MF oder Projekt", prominent: true) {
                     importing = true
                 } art: {
                     Image(systemName: "folder.fill")

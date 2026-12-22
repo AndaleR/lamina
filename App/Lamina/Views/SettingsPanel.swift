@@ -85,6 +85,7 @@ struct SettingsPanel: View {
                 NumberRow(title: "Innenwand", value: $model.settings.speedInnerWall, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Infill", value: $model.settings.speedSparseInfill, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Massive Flächen", value: $model.settings.speedSolidInfill, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
+                NumberRow(title: "Oberseite", value: $model.settings.speedTopSurface, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
                 NumberRow(title: "Brücken", value: $model.settings.bridgeSpeed, unit: "mm/s", step: 5, range: 5...300, digits: 0)
                 ToggleRow(title: "Überhänge langsamer", isOn: $model.settings.overhangSlowdown)
                 NumberRow(title: "Stützen", value: $model.settings.speedSupport, unit: "mm/s", step: 10, range: 10...1000, digits: 0)
@@ -233,11 +234,16 @@ private struct QualityLevel: Identifiable {
                     options: InfillPattern.allCases, label: { $0.title })
             RowDivider()
             IntRow(title: "Wandlinien", value: $model.settings.wallCount, range: 1...10)
+            MenuRow(title: "Naht", selection: $model.settings.seamPosition,
+                    options: SeamPosition.allCases, label: { $0.title })
+            ToggleRow(title: "Oberseiten bügeln", subtitle: "glatter, dauert länger", isOn: $model.settings.ironing)
             if expert {
                 IntRow(title: "Deckschichten oben", value: $model.settings.topLayers, range: 0...20)
                 IntRow(title: "Bodenschichten", value: $model.settings.bottomLayers, range: 0...20)
                 NumberRow(title: "Höhe 1. Schicht", value: $model.settings.firstLayerHeight, unit: "mm", step: 0.02, range: 0.06...0.6)
                 NumberRow(title: "1. Schicht einrücken", value: $model.settings.elephantFoot, unit: "mm", step: 0.05, range: 0...0.5)
+                NumberRow(title: "Löcher vergrößern", value: $model.settings.holeOffset, unit: "mm", step: 0.05, range: 0...0.5)
+                ToggleRow(title: "Dünne Stellen anpassen", subtitle: "schmale Wände und Lücken", isOn: $model.settings.thinFeatures)
             }
         }
     }
@@ -248,11 +254,13 @@ private struct QualityLevel: Identifiable {
         Card("Stützen und Haftung") {
             ToggleRow(title: "Stützstrukturen", subtitle: "für Überhänge", isOn: $model.settings.supportEnabled)
             if s.supportEnabled {
+                MenuRow(title: "Art", selection: $model.settings.supportTree, options: [false, true],
+                        label: { $0 ? "Baum" : "Gerade" })
                 ToggleRow(title: "Nur auf der Druckplatte", isOn: $model.settings.supportBuildplateOnly)
             }
             if s.supportEnabled && expert {
                 NumberRow(title: "Grenzwinkel", value: $model.settings.supportThresholdAngle, unit: "°", step: 5, range: 5...85, digits: 0)
-                PercentRow(title: "Dichte", value: $model.settings.supportDensity, range: 0.05...0.5)
+                if !s.supportTree { PercentRow(title: "Dichte", value: $model.settings.supportDensity, range: 0.05...0.5) }
                 NumberRow(title: "Abstand XY", value: $model.settings.supportXYDistance, unit: "mm", step: 0.05, range: 0...3)
                 IntRow(title: "Abstand Z", value: $model.settings.supportZGapLayers, range: 0...5, unit: "Schichten")
                 IntRow(title: "Kontaktschichten", value: $model.settings.supportInterfaceLayers, range: 0...5)

@@ -92,6 +92,12 @@ extern "C" void sl_settings_default(sl_settings* s) {
     s->overhang_speed[3] = 10; s->overhang_speed[4] = 10;
     s->overhang_fan_speed = 1.0; s->overhang_fan_threshold = 0.5;
     s->elephant_foot = 0.15;
+    s->thin_features = 1; s->speed_gap = 250;
+    s->seam_position = SL_SEAM_ALIGNED;
+    s->speed_top = 200; s->accel_top = 2000;
+    s->ironing = 0; s->ironing_flow = 0.10; s->ironing_spacing = 0.15; s->ironing_speed = 30;
+    s->hole_offset = 0;
+    s->support_tree = 0; s->tree_diameter = 2; s->tree_branch_angle = 45; s->tree_widening_angle = 5;
     std::snprintf(s->filament_type, sizeof s->filament_type, "%s", "PLA");
 }
 
@@ -372,13 +378,13 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             }
         }
         for (size_t g = 0; g < perGroup.size(); ++g)
-            groupSlice[g][li] = clean(Union(perGroup[g], FillRule::NonZero));
+            groupSlice[g][li] = growHoles(clean(Union(perGroup[g], FillRule::NonZero)), st.hole_offset);
         Paths64 u = Union(all, FillRule::NonZero);
         u = SimplifyPaths(u, 0.01 * SCALE);
         Paths64 cleaned;
         for (auto& p : u)
             if (std::fabs(Area(p)) > 0.01 * SCALE * SCALE && p.size() >= 3) cleaned.push_back(std::move(p));
-        layers[li].slice = std::move(cleaned);
+        layers[li].slice = growHoles(cleaned, st.hole_offset);
         setP(0.05, 0.25, static_cast<double>(++done) / n);
     }, sl->cancel);
     buckets.clear();
@@ -427,6 +433,8 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
         }
         if (sl->cancel) return SL_RUN_CANCELLED;
     }
+
+    placeSeams(layers, st.seam_position);
 
     // Farbwechsel ab Höhe, danach je Schicht so ordnen, dass möglichst selten gewechselt wird
     if (multi) {
@@ -512,6 +520,12 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             pi.type = tp.type;
             pi.closed = tp.closed ? 1 : 0;
             pi.filament = tp.filament;
+            pi.width = static_cast<float>(tp.thick ? st.nozzle_diameter : layers[li].w);
+            if (!tp.width.empty()) {
+                float sum = 0;
+                for (float x : tp.width) sum += x;
+                pi.width = sum / static_cast<float>(tp.width.size());
+            }
             if (!tp.grade.empty()) {
                 // Wand mit Überhängen: in Stücke gleicher Art teilen, damit die Vorschau sie färben kann
                 const size_t n = tp.pts.size(), segs = tp.closed ? n : n - 1;
@@ -540,7 +554,7 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
         }
         // Speicher sparen: Geometrie wird nicht mehr gebraucht
         layers[li].slice.clear(); layers[li].slice.shrink_to_fit(); layers[li].internal.clear();
-        layers[li].overhang.clear(); layers[li].support.clear(); layers[li].supportIface.clear();
+        layers[li].overhang.clear(); layers[li].support.clear(); layers[li].supportIface.clear(); layers[li].tree.clear();
         layers[li].paths.clear(); layers[li].paths.shrink_to_fit();
     }
     setP(0, 1, 1);
