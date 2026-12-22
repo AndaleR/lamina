@@ -8,28 +8,18 @@ struct PlateStrip: View {
     @State private var newName = ""
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(model.plates) { p in
-                        chip(p).id(p.id)
-                    }
-                    Button { withAnimation(.snappy) { model.addPlate() } } label: {
-                        Image(systemName: "plus").font(.body.weight(.semibold)).foregroundStyle(.white)
-                            .frame(width: 44, height: 52)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressStyle())
-                    .accessibilityLabel("Neue Platte")
-                }
-                .padding(5)
+        // Nur so breit wie nötig; bei vielen Platten zum Schieben
+        ViewThatFits(in: .horizontal) {
+            row.glass(radius: 22)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) { row }
+                    .onAppear { proxy.scrollTo(model.plate.id, anchor: .center) }
+                    .onChange(of: model.plate.id) { _, id in withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) } }
             }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .onChange(of: model.plate.id) { _, id in withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) } }
+            .fixedSize(horizontal: false, vertical: true)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .glass(radius: 22)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: CGFloat(model.plates.count) * 160 + 70)
-        .glass(radius: 22)
         .disabled(model.isSlicing)
         .opacity(model.isSlicing ? 0.6 : 1)
         .sensoryFeedback(.success, trigger: model.plates.filter { $0.print?.state == .printed }.count) { old, new in new > old }
@@ -42,6 +32,22 @@ struct PlateStrip: View {
             }
             Button("Abbrechen", role: .cancel) {}
         }
+    }
+
+    private var row: some View {
+        HStack(spacing: 6) {
+            ForEach(model.plates) { p in
+                chip(p).id(p.id)
+            }
+            Button { withAnimation(.snappy) { model.addPlate() } } label: {
+                Image(systemName: "plus").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 52)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Neue Platte")
+        }
+        .padding(5)
     }
 
     @ViewBuilder private func chip(_ p: Plate) -> some View {
@@ -136,12 +142,13 @@ private struct PlateThumbnail: View {
             let w = settings.bedSizeX * k, h = settings.bedSizeY * k
             let ox = (size.width - w) / 2, oy = (size.height - h) / 2
             let bed = Path(roundedRect: CGRect(x: ox, y: oy, width: w, height: h), cornerRadius: 6)
-            ctx.fill(bed, with: .color(.white.opacity(0.1)))
+            ctx.fill(bed, with: .color(.white.opacity(0.2)))
             ctx.clip(to: bed)
             for i in items {
                 let r = CGRect(x: ox + (i.lo.x - settings.bedOriginX) * k, y: oy + h - (i.hi.y - settings.bedOriginY) * k,
                                width: max(2, (i.hi.x - i.lo.x) * k), height: max(2, (i.hi.y - i.lo.y) * k))
                 ctx.fill(Path(roundedRect: r, cornerRadius: 1.5), with: .color(i.color))
+                ctx.stroke(Path(roundedRect: r, cornerRadius: 1.5), with: .color(.white.opacity(0.55)), lineWidth: 0.75)
             }
         }
     }
