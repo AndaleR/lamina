@@ -102,6 +102,9 @@ final class AppModel {
 
     var printerReady: Bool { (printer?.isComplete ?? false) && !accessCode.isEmpty }
 
+    /// Druckansicht braucht den echten Drucker, nicht die Warteschlange von Bambuddy
+    var canWatchPrinter: Bool { printerReady && printer?.connection != .bambuddyVirtual }
+
     func addPrinter(model: String) {
         let short = model.replacingOccurrences(of: "Bambu Lab ", with: "")
         var name = short

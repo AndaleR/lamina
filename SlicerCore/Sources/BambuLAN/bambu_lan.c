@@ -3,6 +3,7 @@
 #include "tls.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -243,30 +244,28 @@ static int mqtt_recv(bl_tls* t, uint8_t* type, uint8_t** payload, size_t* len) {
     return 0;
 }
 
-int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_for, int wait_s,
-                    char* response, size_t rcap, char* err, size_t cap) {
+// Verbindet, meldet an, abonniert die Berichte und sendet payload (falls vorhanden)
+static bl_tls* mqtt_open(const bl_printer* p, const char* payload, char* err, size_t cap) {
     const int port = port_or(p->mqtt_port, 8883);
-    const int to = timeout_of(p);
     char topic_req[160], topic_rep[160];
     snprintf(topic_req, sizeof topic_req, "device/%s/request", p->serial);
     snprintf(topic_rep, sizeof topic_rep, "device/%s/report", p->serial);
-    if (response && rcap) response[0] = 0;
 
-    int fd = bl_tcp_connect(p->host, port, to, err, cap);
-    if (fd < 0) return BL_ERROR;
+    int fd = bl_tcp_connect(p->host, port, timeout_of(p), err, cap);
+    if (fd < 0) return NULL;
     bl_tls* t = bl_tls_start(fd, NULL, err, cap);
-    if (!t) return BL_ERROR;
+    if (!t) return NULL;
 
-    int rc = BL_ERROR;
     uint8_t type;
     uint8_t* pl = NULL;
     size_t plen = 0;
-
     // CONNECT
     {
         buf_t b = {0};
-        char cid[64];
-        snprintf(cid, sizeof cid, "lamina-%ld", (long)time(NULL));
+        char cid[80];
+        // Eindeutig je Verbindung: Bei gleicher Kennung wirft der Drucker die ältere Verbindung hinaus
+        static atomic_uint counter;
+        snprintf(cid, sizeof cid, "lamina-%ld-%d-%u", (long)time(NULL), (int)getpid(), atomic_fetch_add(&counter, 1));
         b_str(&b, "MQTT");
         b_u8(&b, 4);       // 3.1.1
         b_u8(&b, 0xC2);    // Benutzer, Passwort, Clean Session
@@ -278,12 +277,12 @@ int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_f
         free(b.d);
         if (w != 0 || mqtt_recv(t, &type, &pl, &plen) != 0 || (type & 0xF0) != 0x20 || plen < 2) {
             errf(err, cap, "MQTT: keine Antwort vom Drucker.");
-            goto out;
+            goto fail;
         }
         if (pl[1] != 0) {
             errf(err, cap, pl[1] == 4 || pl[1] == 5 ? "MQTT: Zugangscode abgelehnt."
                                                      : "MQTT: Verbindung abgelehnt (Code %d).", pl[1]);
-            goto out;
+            goto fail;
         }
         free(pl);
         pl = NULL;
@@ -296,7 +295,7 @@ int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_f
         b_u8(&b, 0);
         int w = mqtt_send(t, 0x82, &b);
         free(b.d);
-        if (w != 0) { errf(err, cap, "MQTT: Abonnieren fehlgeschlagen."); goto out; }
+        if (w != 0) { errf(err, cap, "MQTT: Abonnieren fehlgeschlagen."); goto fail; }
     }
     // PUBLISH
     if (payload) {
@@ -305,44 +304,89 @@ int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_f
         b_put(&b, payload, strlen(payload));
         int w = mqtt_send(t, 0x30, &b);
         free(b.d);
-        if (w != 0) { errf(err, cap, "MQTT: Senden fehlgeschlagen."); goto out; }
+        if (w != 0) { errf(err, cap, "MQTT: Senden fehlgeschlagen."); goto fail; }
     }
-    // Auf passenden Report warten
-    rc = BL_TIMEOUT;
-    {
-        const time_t end = time(NULL) + (wait_s > 0 ? wait_s : 10);
-        while (time(NULL) < end) {
-            if (mqtt_recv(t, &type, &pl, &plen) != 0) break; // Zeitlimit oder Verbindung beendet
-            if ((type & 0xF0) == 0x90 && plen >= 3 && pl[2] == 0x80) {
-                errf(err, cap, "MQTT: Abonnieren abgelehnt – Seriennummer prüfen.");
-                rc = BL_ERROR;
-                free(pl);
-                pl = NULL;
-                break;
-            }
-            if ((type & 0xF0) == 0x30 && plen >= 2) {
-                const size_t tl = ((size_t)pl[0] << 8) | pl[1];
-                size_t off = 2 + tl;
-                if ((type & 0x06) != 0) off += 2; // Packet-ID bei QoS > 0
-                if (off <= plen) {
-                    const char* msg = (const char*)pl + off;
-                    if (!wait_for || strstr(msg, wait_for)) {
-                        if (response && rcap) { strncpy(response, msg, rcap - 1); response[rcap - 1] = 0; }
-                        rc = BL_OK;
-                        free(pl);
-                        pl = NULL;
-                        break;
-                    }
-                }
-            }
-            free(pl);
-            pl = NULL;
+    return t;
+fail:
+    free(pl);
+    bl_tls_close(t);
+    return NULL;
+}
+
+// Text einer Bericht-Nachricht (nullterminiert) oder NULL
+static const char* mqtt_message(uint8_t type, const uint8_t* pl, size_t plen) {
+    if ((type & 0xF0) != 0x30 || plen < 2) return NULL;
+    size_t off = 2 + (((size_t)pl[0] << 8) | pl[1]);
+    if ((type & 0x06) != 0) off += 2; // Packet-ID bei QoS > 0
+    return off <= plen ? (const char*)pl + off : NULL;
+}
+
+static int mqtt_sub_refused(uint8_t type, const uint8_t* pl, size_t plen) {
+    return (type & 0xF0) == 0x90 && plen >= 3 && pl[2] == 0x80;
+}
+
+int bl_mqtt_request(const bl_printer* p, const char* payload, const char* wait_for, int wait_s,
+                    char* response, size_t rcap, char* err, size_t cap) {
+    if (response && rcap) response[0] = 0;
+    bl_tls* t = mqtt_open(p, payload, err, cap);
+    if (!t) return BL_ERROR;
+    uint8_t type;
+    uint8_t* pl = NULL;
+    size_t plen = 0;
+    int rc = BL_TIMEOUT;
+    const time_t end = time(NULL) + (wait_s > 0 ? wait_s : 10);
+    while (rc == BL_TIMEOUT && time(NULL) < end) {
+        if (mqtt_recv(t, &type, &pl, &plen) != 0) break; // Zeitlimit oder Verbindung beendet
+        const char* msg = mqtt_message(type, pl, plen);
+        if (mqtt_sub_refused(type, pl, plen)) {
+            errf(err, cap, "MQTT: Abonnieren abgelehnt – Seriennummer prüfen.");
+            rc = BL_ERROR;
+        } else if (msg && (!wait_for || strstr(msg, wait_for))) {
+            if (response && rcap) { strncpy(response, msg, rcap - 1); response[rcap - 1] = 0; }
+            rc = BL_OK;
         }
+        free(pl);
+        pl = NULL;
     }
     if (rc == BL_TIMEOUT) errf(err, cap, "MQTT: Keine passende Antwort vom Drucker erhalten.");
     mqtt_send(t, 0xE0, NULL);
-out:
-    free(pl);
+    bl_tls_close(t);
+    return rc;
+}
+
+int bl_mqtt_watch(const bl_printer* p, bl_report_fn on_report, void* ctx, const volatile int32_t* cancel,
+                  char* err, size_t cap) {
+    bl_tls* t = mqtt_open(p, "{\"pushing\":{\"sequence_id\":\"1\",\"command\":\"pushall\"}}", err, cap);
+    if (!t) return BL_ERROR;
+    int rc = BL_OK;
+    time_t last_ping = time(NULL), last_data = last_ping;
+    while (!*cancel) {
+        const time_t now = time(NULL);
+        if (now - last_ping >= 15) {
+            last_ping = now;
+            if (mqtt_send(t, 0xC0, NULL) != 0) { rc = BL_ERROR; break; }
+        }
+        // Auf jedes PINGREQ muss eine Antwort kommen, auch wenn der Drucker sonst nichts zu melden hat
+        if (now - last_data > 40) { rc = BL_ERROR; break; }
+        const int w = bl_tls_wait(t, 250);
+        if (w == 0) continue;
+        uint8_t type;
+        uint8_t* pl = NULL;
+        size_t plen = 0;
+        if (w < 0 || mqtt_recv(t, &type, &pl, &plen) != 0) { rc = BL_ERROR; break; }
+        last_data = time(NULL);
+        if (mqtt_sub_refused(type, pl, plen)) {
+            errf(err, cap, "MQTT: Abonnieren abgelehnt – Seriennummer prüfen.");
+            free(pl);
+            bl_tls_close(t);
+            return BL_ERROR;
+        }
+        const char* msg = mqtt_message(type, pl, plen);
+        if (msg) on_report(ctx, msg);
+        free(pl);
+    }
+    if (rc == BL_OK) mqtt_send(t, 0xE0, NULL);
+    else errf(err, cap, "Die Verbindung zum Drucker ist abgerissen.");
     bl_tls_close(t);
     return rc;
 }

@@ -8,6 +8,7 @@
 
 #include <Security/SecureTransport.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +96,15 @@ long bl_tls_read(bl_tls* t, void* buf, size_t len) {
     if (processed > 0) return (long)processed;
     if (st == errSSLClosedGraceful || st == errSSLClosedNoNotify) return 0;
     return -1;
+}
+
+int bl_tls_wait(bl_tls* t, int ms) {
+    size_t buffered = 0;
+    if (SSLGetBufferedReadSize(t->ctx, &buffered) == noErr && buffered > 0) return 1;
+    struct pollfd p = {t->fd, POLLIN, 0};
+    int r = poll(&p, 1, ms);
+    if (r < 0) return errno == EINTR ? 0 : -1;
+    return r > 0 ? 1 : 0;
 }
 
 int bl_tls_write_all(bl_tls* t, const void* buf, size_t len) {

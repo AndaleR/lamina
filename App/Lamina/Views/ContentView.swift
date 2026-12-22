@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var exporting = false
     @State private var sending = false
     @State private var showPrinter = false
+    @State private var monitor: PrintMonitor?
     @State private var tab: PanelTab = .colors
     @State private var dropTargeted = false
 
@@ -26,7 +27,8 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(model: model, exporting: $exporting, sending: $sending, showPrinter: $showPrinter, importing: $importing)
+            TopBar(model: model, exporting: $exporting, sending: $sending, showPrinter: $showPrinter, importing: $importing,
+                   watch: openMonitor)
             GeometryReader { geo in
                 HStack(spacing: 0) {
                     viewport(panel: empty ? 0 : min(390, geo.size.width * 0.46) + 12)
@@ -58,7 +60,16 @@ struct ContentView: View {
                       defaultFilename: model.exportName) { res in
             if case .failure(let e) = res { model.alertMessage = e.localizedDescription }
         }
-        .sheet(isPresented: $sending) { SendToPrinterSheet(model: model) }
+        .sheet(isPresented: $sending) {
+            SendToPrinterSheet(model: model, watch: model.canWatchPrinter ? {
+                sending = false
+                // Erst das Blatt schließen lassen, dann die Druckansicht öffnen
+                Task { try? await Task.sleep(for: .milliseconds(600)); openMonitor() }
+            } : nil)
+        }
+        .fullScreenCover(isPresented: Binding(get: { monitor != nil }, set: { if !$0 { monitor = nil } })) {
+            if let monitor { MonitorView(monitor: monitor) }
+        }
         .sheet(isPresented: $showPrinter) { PrinterSheet(model: model) }
         .sheet(item: $model.pending3MF) { _ in ThreeMFPicker(model: model) }
         .alert("Hinweis", isPresented: Binding(get: { model.alertMessage != nil },
@@ -68,6 +79,11 @@ struct ContentView: View {
             Text(model.alertMessage ?? "")
         }
         .sensoryFeedback(.success, trigger: model.mode) { _, new in new == .preview }
+    }
+
+    private func openMonitor() {
+        guard let p = model.printer, model.canWatchPrinter else { return }
+        monitor = PrintMonitor(printer: p, accessCode: model.accessCode)
     }
 
     // MARK: 3D-Ansicht
@@ -142,6 +158,7 @@ private struct TopBar: View {
     @Binding var sending: Bool
     @Binding var showPrinter: Bool
     @Binding var importing: Bool
+    let watch: () -> Void
 
     private var fresh: Bool { model.result != nil && !model.resultIsStale }
 
@@ -179,6 +196,18 @@ private struct TopBar: View {
 
     private var actions: some View {
         HStack(spacing: 14) {
+            if model.canWatchPrinter {
+                Button(action: watch) {
+                    Image(systemName: "video.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(PressStyle())
+                .hoverEffect(.lift)
+                .accessibilityLabel("Druck ansehen")
+            }
             PrinterChip(model: model, showPrinter: $showPrinter)
             if !model.objects.isEmpty {
                 mainAction

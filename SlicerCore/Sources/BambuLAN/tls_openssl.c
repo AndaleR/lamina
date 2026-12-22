@@ -5,6 +5,8 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +62,14 @@ long bl_tls_read(bl_tls* t, void* buf, size_t len) {
     if (n > 0) return n;
     int e = SSL_get_error(t->ssl, n);
     return e == SSL_ERROR_ZERO_RETURN ? 0 : -1;
+}
+
+int bl_tls_wait(bl_tls* t, int ms) {
+    if (SSL_pending(t->ssl) > 0) return 1;
+    struct pollfd p = {t->fd, POLLIN, 0};
+    int r = poll(&p, 1, ms);
+    if (r < 0) return errno == EINTR ? 0 : -1;
+    return r > 0 ? 1 : 0;
 }
 
 int bl_tls_write_all(bl_tls* t, const void* buf, size_t len) {
