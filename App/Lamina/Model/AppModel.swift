@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import simd
 import SlicerKit
 import UniformTypeIdentifiers
 
@@ -586,6 +587,7 @@ final class AppModel {
         result = nil
         resultIsStale = false
         mode = .prepare
+        cameraResetToken += 1
     }
 
     /// Einfache Reihen-Packung auf dem Bett, mittig ausgerichtet.

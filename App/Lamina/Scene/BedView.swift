@@ -38,24 +38,10 @@ enum BedView {
         }
     }
 
-    /// Fügt Platte, Heizbett und Bodenlicht in root ein (Koordinaten des Betts, Oberfläche auf Z = 0)
+    /// Fügt Platte und Heizbett in root ein (Koordinaten des Betts, Oberfläche auf Z = 0)
     static func build(into root: SCNNode, origin: SIMD2<Float>, size: SIMD2<Float>, height: Float, type: BedType) {
         let st = style(type)
         let cx = origin.x + size.x / 2, cy = origin.y + size.y / 2
-
-        // Lichtschein unter dem Bett, damit die Platte nicht im Leeren hängt
-        let floor = SCNPlane(width: CGFloat(size.x) * 2.6, height: CGFloat(size.y) * 2.6)
-        let fm = SCNMaterial()
-        fm.lightingModel = .constant
-        fm.diffuse.contents = floorGlow()
-        fm.writesToDepthBuffer = false
-        fm.blendMode = .alpha
-        floor.materials = [fm]
-        let floorNode = SCNNode(geometry: floor)
-        floorNode.position = SCNVector3(cx, cy, -16)
-        floorNode.castsShadow = false
-        floorNode.renderingOrder = -10
-        root.addChildNode(floorNode)
 
         // Heizbett
         let heat = SCNShape(path: roundedRect(CGSize(width: CGFloat(size.x) + 10, height: CGFloat(size.y) + 10), radius: 9), extrusionDepth: 7)
@@ -262,23 +248,6 @@ enum BedView {
             let bx = w - 9
             text("Lamina", x: bx, y: 11.5, height: 11, weight: .bold, alpha: 0.5, right: true)
             text(st.name, x: bx, y: 6.5, height: 4.6, weight: .medium, alpha: 0.38, right: true)
-        }
-    }
-
-    /// Weicher Schein in der Akzentfarbe, nach außen verschwindend
-    private static func floorGlow() -> UIImage {
-        let s: CGFloat = 512
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: s, height: s), format: format).image { ctx in
-            let c = [UIColor(red: 1, green: 0.5, blue: 0.16, alpha: 0.2).cgColor,
-                     UIColor(red: 0.8, green: 0.36, blue: 0.14, alpha: 0.09).cgColor,
-                     UIColor(red: 0.5, green: 0.25, blue: 0.2, alpha: 0).cgColor]
-            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: c as CFArray, locations: [0, 0.5, 1]) {
-                let m = CGPoint(x: s / 2, y: s / 2)
-                ctx.cgContext.drawRadialGradient(g, startCenter: m, startRadius: 0, endCenter: m, endRadius: s / 2, options: [])
-            }
         }
     }
 
