@@ -254,6 +254,8 @@ extern "C" double sl_flush_volume(uint32_t from, uint32_t to, double nozzleVolum
         return o;
     };
     if (from == to) return 0;
+    const int measured = measuredFlush(from & 0xFFFFFF, to & 0xFFFFFF, dual != 0);
+    if (measured >= 0) return std::min(900.0, measured + (dual ? 0.0 : std::max(0.0, nozzleVolume)));
     const C a = conv(from), b = conv(to);
     const double ra = a.h * kPi / 180, rb = b.h * kPi / 180;
     double hs = std::min(1.2, std::hypot(std::cos(ra) * a.s * a.v - std::cos(rb) * b.s * b.v,
@@ -263,7 +265,7 @@ extern "C" double sl_flush_volume(uint32_t from, uint32_t to, double nozzleVolum
     else { lumi = (a.lum - b.lum) * 80; hs = std::min(0.67 * b.v + 0.33 * a.v, hs); }
     const double hf = 230 * hs;
     double vol = std::max(60.0, std::sqrt(hf * hf + lumi * lumi + hf * lumi)); // Dreieck mit 120°
-    if (dual && b.lum < 75.0 / 255.0) vol *= 1.3; // nach Dunkel
+    if (dual && a.lum > 180.0 / 255.0 && b.lum < 75.0 / 255.0) vol *= 1.3; // Hell nach Dunkel
     return std::min(900.0, vol + std::max(0.0, nozzleVolume));
 }
 extern "C" float sl_slicer_progress(const sl_slicer* s) { return s->progress.load(); }
