@@ -467,11 +467,13 @@ private struct LayerScrubber: View {
             VStack(spacing: 2) {
                 HStack {
                     Text("Schicht \(current + 1) von \(result.layerCount)").font(.subheadline.weight(.semibold))
-                    Spacer()
+                    Spacer(minLength: 6)
                     Text("\(result.layerZ(current).formatted(.number.precision(.fractionLength(1)))) mm")
                         .font(.subheadline).foregroundStyle(Theme.textSecondary)
                 }
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 Slider(value: Binding(get: { Double(current) }, set: { model.showLayer(Int($0.rounded())) }),
                        in: 0...Double(max(1, maxLayer)), step: 1)
             }
