@@ -5,6 +5,7 @@ struct StartScreen: View {
     let model: AppModel
     @Binding var importing: Bool
     @State private var shown = false
+    @State private var session = AppModel.savedSession
 
     var body: some View {
         VStack(spacing: 30) {
@@ -38,6 +39,13 @@ struct StartScreen: View {
                 }
                 .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
                 .keyboardShortcut("z", modifiers: .command)
+            }
+
+            if let session, !model.history.canUndo {
+                Button { Task { await model.resumeSession() } } label: {
+                    Label("Weitermachen: \(session)", systemImage: "clock.arrow.circlepath").lineLimit(1)
+                }
+                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
             }
 
             if !model.recentFiles.isEmpty {

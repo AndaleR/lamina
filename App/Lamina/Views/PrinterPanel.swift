@@ -423,6 +423,7 @@ struct SendToPrinterSheet: View {
 
     private func send() async {
         guard let r = model.result, let printer = model.printer else { return }
+        let plate = model.plate, jobName = model.exportName
         phase = .sending
         progress = 0
         if let reason = await model.checkBeforePrint(r.plan) {
@@ -432,7 +433,7 @@ struct SendToPrinterSheet: View {
         }
         do {
             var o = SliceResult.PackageOptions(plan: r.plan)
-            o.objectName = model.objects.count == 1 ? model.objects[0].name : "Druckplatte"
+            o.objectName = model.objects.count == 1 ? model.objects[0].name : model.plate.name
             let objs = model.objects
             if !objs.isEmpty {
                 o.bboxMin = SIMD2(objs.map(\.worldMin.x).min()!, objs.map(\.worldMin.y).min()!)
@@ -443,11 +444,12 @@ struct SendToPrinterSheet: View {
             let ownTrays = r.plan.isMulti || r.plan.used.first?.index != 0
             let msg = try await BambuLANClient.print(
                 config: printer, accessCode: model.accessCode,
-                package: pkg.data, md5: pkg.md5, jobName: model.exportName,
+                package: pkg.data, md5: pkg.md5, jobName: jobName,
                 trays: ownTrays ? model.trays(for: r.plan).compactMap { $0 } : nil,
                 progress: { f in Task { @MainActor in progress = f } })
             message = msg
             phase = msg.hasPrefix("Druck gestartet") || msg.hasPrefix("Druckbefehl gesendet") ? .done : .failed
+            if phase == .done { model.markSent(plate, jobName: jobName, printer: printer, duration: r.printTime) }
         } catch {
             message = error.localizedDescription
             phase = .failed

@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var monitor: PrintMonitor?
     @State private var tab: PanelTab = .colors
     @State private var dropTargeted = false
+    @Environment(\.scenePhase) private var scenePhase
 
     @MainActor
     init(model: AppModel? = nil, tab: PanelTab = .colors) {
@@ -23,9 +24,20 @@ struct ContentView: View {
         _tab = State(initialValue: tab)
     }
 
-    private var empty: Bool { model.objects.isEmpty }
+    private var empty: Bool { model.isEmpty }
 
     var body: some View {
+        dialogs
+            .task(id: scenePhase) { if scenePhase == .active { await model.watchPrints() } }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { model.saveSession() } }
+            .onChange(of: monitor?.printer.id) { _, id in model.monitoredPrinter = id }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                model.dropOtherResults()
+            }
+            .sensoryFeedback(.success, trigger: model.mode) { _, new in new == .preview }
+    }
+
+    private var layout: some View {
         VStack(spacing: 0) {
             TopBar(model: model, exporting: $exporting, sending: $sending, showPrinter: $showPrinter, importing: $importing,
                    watch: openMonitor)
@@ -60,6 +72,10 @@ struct ContentView: View {
                       defaultFilename: model.exportName) { res in
             if case .failure(let e) = res { model.alertMessage = e.localizedDescription }
         }
+    }
+
+    private var dialogs: some View {
+        layout
         .sheet(isPresented: $sending) {
             SendToPrinterSheet(model: model, watch: model.canWatchPrinter ? {
                 sending = false
@@ -75,11 +91,11 @@ struct ContentView: View {
         .alert("Projekt „\(model.pendingProject?.fileName ?? "")“ öffnen?",
                isPresented: Binding(get: { model.pendingProject != nil }, set: { if !$0 { model.pendingProject = nil } }),
                presenting: model.pendingProject) { p in
-            Button("Platte ersetzen") { Task { await model.openProject(p) } }
-            Button("Objekte dazulegen") { Task { await model.addProjectObjects(p) } }
+            Button("Alles ersetzen") { Task { await model.openProject(p) } }
+            Button("Dazulegen") { Task { await model.addProjectObjects(p) } }
             Button("Abbrechen", role: .cancel) {}
         } message: { _ in
-            Text("Auf der Platte liegt schon etwas. „Platte ersetzen“ übernimmt auch die Einstellungen und Farben des Projekts.")
+            Text("Es ist schon etwas geöffnet. „Alles ersetzen“ übernimmt auch die Einstellungen und Farben des Projekts.")
         }
         .alert("Hinweis", isPresented: Binding(get: { model.alertMessage != nil },
                                                set: { if !$0 { model.alertMessage = nil } })) {
@@ -87,12 +103,13 @@ struct ContentView: View {
         } message: {
             Text(model.alertMessage ?? "")
         }
-        .sensoryFeedback(.success, trigger: model.mode) { _, new in new == .preview }
     }
 
     private func openMonitor() {
         guard let p = model.printer, model.canWatchPrinter else { return }
-        monitor = PrintMonitor(printer: p, accessCode: model.accessCode)
+        let m = PrintMonitor(printer: p, accessCode: model.accessCode)
+        m.onStatus = { [weak model = self.model] s in model?.printerReported(state: s.state, jobName: s.jobName, printer: p.id) }
+        monitor = m
     }
 
     // MARK: 3D-Ansicht
@@ -121,7 +138,24 @@ struct ContentView: View {
                 }
                 .transition(.move(edge: .leading).combined(with: .opacity))
 
+                if model.objects.isEmpty {
+                    VStack(spacing: 14) {
+                        Text("Diese Platte ist leer").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        Button { importing = true } label: { Label("Modell hinzufügen", systemImage: "plus") }
+                            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    }
+                    .padding(24)
+                    .glass()
+                    .transition(.opacity)
+                }
+
                 VStack {
+                    if model.plates.count > 1 || model.plate.print != nil {
+                        PlateStrip(model: model)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     Spacer()
                     BottomHUD(model: model, showColors: { tab = .colors })
                         .padding(.horizontal, 20)
@@ -226,7 +260,7 @@ private struct TopBar: View {
                 .accessibilityLabel("Druck ansehen")
             }
             PrinterChip(model: model, showPrinter: $showPrinter)
-            if !model.objects.isEmpty {
+            if !model.isEmpty {
                 mainAction
                 moreMenu
             }
@@ -261,6 +295,8 @@ private struct TopBar: View {
             big("Drucker verbinden", "printer.fill") { showPrinter = true }
         } else {
             big("Slicen", "square.3.layers.3d") { model.slice() }
+                .disabled(model.objects.isEmpty)
+                .opacity(model.objects.isEmpty ? 0.4 : 1)
         }
     }
 
@@ -280,6 +316,7 @@ private struct TopBar: View {
     private var moreMenu: some View {
         Menu {
             Button { importing = true } label: { Label("Datei öffnen", systemImage: "folder") }
+            Button { withAnimation(.snappy) { model.addPlate() } } label: { Label("Neue Platte", systemImage: "rectangle.stack.badge.plus") }
             Button { Task { if let d = await model.makeProject() { project = ProjectDocument(data: d) } } } label: {
                 Label("Projekt sichern", systemImage: "square.and.arrow.down")
             }
@@ -290,6 +327,11 @@ private struct TopBar: View {
             Divider()
             Button(role: .destructive) { withAnimation { model.deleteAll() } } label: {
                 Label("Platte leeren", systemImage: "trash")
+            }
+            if model.plates.count > 1 {
+                Button(role: .destructive) { withAnimation { model.closeAll() } } label: {
+                    Label("Alle Platten schließen", systemImage: "xmark.square")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")

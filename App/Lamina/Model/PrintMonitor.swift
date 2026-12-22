@@ -21,6 +21,8 @@ final class PrintMonitor {
     /// Ziel für die Bilder (die Kamera-Ansicht); bewusst nicht beobachtet
     @ObservationIgnored var showFrame: ((CameraFrame) -> Void)?
 
+    @ObservationIgnored var onStatus: (@MainActor (JobStatus) -> Void)?
+
     init(printer: BambuPrinterConfig, accessCode: String) {
         self.printer = printer
         self.accessCode = accessCode
@@ -32,6 +34,7 @@ final class PrintMonitor {
             do {
                 for try await s in BambuLANClient.watch(config: printer, accessCode: accessCode) {
                     status = s
+                    onStatus?(s)
                     statusProblem = nil
                 }
             } catch {

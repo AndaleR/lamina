@@ -6,25 +6,36 @@ import SlicerKit
 extension AppModel {
     /// Vorschlag für den Dateinamen
     var projectFileName: String {
-        projectName ?? (objects.count == 1 ? objects[0].name : "Druckplatte")
+        projectName ?? (plates.count == 1 && objects.count == 1 ? objects[0].name : "Druckplatte")
+    }
+
+    func projectContents() -> (project: LaminaProject, meshes: [MeshModel], transforms: [simd_double4x4]) {
+        var meshes: [MeshModel] = []
+        var items: [LaminaProject.Item] = []
+        var transforms: [simd_double4x4] = []
+        for (n, p) in plates.enumerated() {
+            // Für andere Programme liegen die Platten nebeneinander
+            let shift = Matrix.translation(SIMD3(Double(n) * settings.bedSizeX * 1.2, 0, 0))
+            for o in p.objects {
+                let index = meshes.firstIndex { $0 === o.mesh } ?? meshes.count
+                if index == meshes.count { meshes.append(o.mesh) }
+                items.append(.init(name: o.name, mesh: index, x: o.position.x, y: o.position.y,
+                                   rotation: [o.rotation.x, o.rotation.y, o.rotation.z], scale: o.scale,
+                                   filament: o.filament, plate: n))
+                transforms.append(shift * o.transform)
+            }
+        }
+        let infos = plates.map { LaminaProject.PlateInfo(name: $0.name, colorChanges: $0.colorChanges, print: $0.print) }
+        return (LaminaProject(name: projectName, settings: settings, objects: items, plates: infos), meshes, transforms)
     }
 
     /// Schreibt den Arbeitsstand im Hintergrund in eine 3MF-Datei
     func makeProject() async -> Data? {
-        guard !objects.isEmpty else { return nil }
-        var meshes: [MeshModel] = []
-        var items: [LaminaProject.Item] = []
-        for o in objects {
-            let index = meshes.firstIndex { $0 === o.mesh } ?? meshes.count
-            if index == meshes.count { meshes.append(o.mesh) }
-            items.append(.init(name: o.name, mesh: index, x: o.position.x, y: o.position.y,
-                               rotation: [o.rotation.x, o.rotation.y, o.rotation.z], scale: o.scale, filament: o.filament))
-        }
-        let project = LaminaProject(settings: settings, objects: items, colorChanges: colorChanges)
-        let transforms = objects.map(\.transform)
+        guard !allObjects.isEmpty else { return nil }
+        let c = projectContents()
         do {
-            return try await Task.detached(priority: .userInitiated) { [meshes] in
-                try project.write(meshes: meshes, transforms: transforms)
+            return try await Task.detached(priority: .userInitiated) {
+                try c.project.write(meshes: c.meshes, transforms: c.transforms)
             }.value
         } catch {
             alertMessage = error.localizedDescription
@@ -70,26 +81,39 @@ extension AppModel {
         let filaments = s.extraFilaments.count + 1
         let shift = SIMD2(s.bedOriginX + s.bedSizeX / 2, s.bedOriginY + s.bedSizeY / 2) - oldCenter
         for (o, item) in zip(loaded, project.objects) {
-            o.name = item.name
             o.position = SIMD2(item.x, item.y) + shift
             o.filament = (0..<filaments).contains(item.filament) ? item.filament : 0
         }
+        let opened = makePlates(project, loaded)
+        for q in opened { q.colorChanges = q.colorChanges.filter { (0..<filaments).contains($0.filament) } }
         settings = s
-        objects = loaded
-        colorChanges = project.colorChanges.filter { (0..<filaments).contains($0.filament) }
-        selectedID = loaded.first?.id
-        projectName = p.fileName
+        plates = opened
+        // Bei der ersten Platte weitermachen, die noch nicht gedruckt ist
+        currentPlateID = (opened.first { $0.print == nil && !$0.objects.isEmpty } ?? opened[0]).id
+        projectName = p.isSession ? project.name : p.fileName
         layingFlat = false
         mode = .prepare
         cameraResetToken += 1
-        invalidateResult()
         if !notes.isEmpty { alertMessage = notes.joined(separator: "\n\n") }
     }
 
     /// Nur die Objekte dazulegen, Einstellungen bleiben
     func addProjectObjects(_ p: PendingProject) async {
         pendingProject = nil
-        guard let loaded = await loadObjects(p) else { return }
+        guard let project = p.file.project, let loaded = await loadObjects(p) else { return }
+        if project.allPlates.count > 1 {
+            let added = makePlates(project, loaded).filter { !$0.objects.isEmpty }
+            for q in added {
+                q.name = freePlateName()
+                q.colorChanges = []
+                q.print = nil
+                plates.append(q)
+                if !fits(q) { arrange(q) }
+            }
+            if let first = added.first { selectPlate(first.id) }
+            mode = .prepare
+            return
+        }
         for o in loaded {
             o.name = freeName(o.name)
             objects.append(o)
@@ -97,6 +121,21 @@ extension AppModel {
         selectedID = loaded.last?.id
         arrange()
         mode = .prepare
+    }
+
+    /// Verteilt die geladenen Objekte (gleiche Reihenfolge wie im Projekt) auf ihre Platten
+    private func makePlates(_ project: LaminaProject, _ loaded: [PlateObject]) -> [Plate] {
+        let list = project.allPlates.map { info in
+            let q = Plate(name: info.name)
+            q.colorChanges = info.colorChanges
+            q.print = info.print
+            return q
+        }
+        for (o, item) in zip(loaded, project.objects) {
+            list[min(max(item.plate ?? 0, 0), list.count - 1)].objects.append(o)
+        }
+        for q in list { q.selectedID = q.objects.first?.id }
+        return list
     }
 
     private func loadObjects(_ p: PendingProject) async -> [PlateObject]? {
@@ -107,9 +146,9 @@ extension AppModel {
             let meshes = try await Task.detached(priority: .userInitiated) {
                 try used.reduce(into: [Int: MeshModel]()) { $0[$1] = try file.mesh(at: $1) }
             }.value
-            return project.objects.compactMap { item in
-                guard let mesh = meshes[item.mesh] else { return nil }
-                let o = PlateObject(name: item.name, mesh: mesh, position: bedCenter)
+            return try project.objects.map { item in
+                guard let mesh = meshes[item.mesh] else { throw SlicerError.load("Das Projekt ist unvollständig.") }
+                let o = PlateObject(name: item.name, mesh: mesh, position: SIMD2(item.x, item.y))
                 if item.rotation.count == 3 { o.rotation = SIMD3(item.rotation[0], item.rotation[1], item.rotation[2]) }
                 o.scale = item.scale > 0 ? item.scale : 1
                 return o
@@ -126,4 +165,6 @@ struct PendingProject: Identifiable {
     let id = UUID()
     let file: ThreeMFFile
     let fileName: String
+    /// Automatisch gesicherter Stand, keine Datei des Benutzers
+    var isSession = false
 }

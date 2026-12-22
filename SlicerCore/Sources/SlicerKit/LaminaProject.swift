@@ -4,7 +4,7 @@ import SlicerEngine
 
 /// Arbeitsstand einer Platte. Liegt als JSON in einer normalen 3MF-Datei; andere Programme sehen nur die Objekte.
 public struct LaminaProject: Codable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     public struct Item: Codable, Sendable {
         public var name: String
@@ -15,8 +15,10 @@ public struct LaminaProject: Codable, Sendable {
         public var rotation: [Double]
         public var scale: Double
         public var filament: Int
+        /// Platte (ab 0); fehlt in Projekten der Version 1
+        public var plate: Int?
 
-        public init(name: String, mesh: Int, x: Double, y: Double, rotation: [Double], scale: Double, filament: Int) {
+        public init(name: String, mesh: Int, x: Double, y: Double, rotation: [Double], scale: Double, filament: Int, plate: Int) {
             self.name = name
             self.mesh = mesh
             self.x = x
@@ -24,6 +26,7 @@ public struct LaminaProject: Codable, Sendable {
             self.rotation = rotation
             self.scale = scale
             self.filament = filament
+            self.plate = plate
         }
     }
 
@@ -32,23 +35,53 @@ public struct LaminaProject: Codable, Sendable {
         public var filament: Int
     }
 
+    public struct PlateInfo: Codable, Sendable {
+        public var name: String
+        public var changes: [Change]
+        public var print: PlatePrint?
+
+        public init(name: String, colorChanges: [ColorChange], print: PlatePrint?) {
+            self.name = name
+            changes = colorChanges.map { Change(z: $0.z, filament: $0.filament) }
+            self.print = print
+        }
+
+        public var colorChanges: [ColorChange] { changes.map { ColorChange(z: $0.z, filament: $0.filament) } }
+    }
+
     public var version = LaminaProject.currentVersion
     public var settings: SliceSettings
     public var objects: [Item]
-    public var changes: [Change]
+    /// Nur in Version 1; seitdem stehen die Farbwechsel bei den Platten
+    private var changes: [Change]?
+    private var plates: [PlateInfo]?
+    public var name: String?
 
-    public init(settings: SliceSettings, objects: [Item], colorChanges: [ColorChange]) {
+    public init(name: String?, settings: SliceSettings, objects: [Item], plates: [PlateInfo]) {
+        self.name = name
         self.settings = settings
         self.objects = objects
-        changes = colorChanges.map { Change(z: $0.z, filament: $0.filament) }
+        self.plates = plates
     }
 
-    public var colorChanges: [ColorChange] { changes.map { ColorChange(z: $0.z, filament: $0.filament) } }
+    public var allPlates: [PlateInfo] {
+        if let plates, !plates.isEmpty { return plates }
+        var p = PlateInfo(name: "Platte 1", colorChanges: [], print: nil)
+        p.changes = changes ?? []
+        return [p]
+    }
+
+    /// Unveränderter Inhalt ergibt denselben Text
+    public func json() throws -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return String(decoding: try e.encode(self), as: UTF8.self)
+    }
 
     /// Schreibt die 3MF-Datei. transforms: Lage der Objekte auf dem Bett, für andere Programme.
     public func write(meshes: [MeshModel], transforms: [simd_double4x4]) throws -> Data {
         guard !meshes.isEmpty, transforms.count == objects.count else { throw SlicerError.load("Die Platte ist leer.") }
-        let json = String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
+        let json = try self.json()
         let names: [UnsafeMutablePointer<CChar>?] = meshes.indices.map { i in
             strdup(objects.first { $0.mesh == i }?.name ?? "")
         }
