@@ -90,4 +90,28 @@ enum Matrix {
         let c = cos(a), s = sin(a)
         return simd_double4x4(columns: (SIMD4(c, s, 0, 0), SIMD4(-s, c, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
     }
+
+    /// Winkel (Grad um X, Y, Z), nach denen die Fläche mit der Normalen n flach auf dem Bett liegt
+    static func rotation(laying n: SIMD3<Double>, current: simd_double4x4) -> SIMD3<Double> {
+        func column(_ c: SIMD4<Double>) -> SIMD3<Double> { simd_normalize(SIMD3(c.x, c.y, c.z)) }
+        let r = simd_double3x3(columns: (column(current.columns.0), column(current.columns.1), column(current.columns.2)))
+        let w = simd_normalize(r * n)
+        let down = SIMD3<Double>(0, 0, -1)
+        // Zeigt die Fläche genau nach oben, ist die Drehachse frei wählbar
+        let q = simd_dot(w, down) < -0.999999 ? simd_quatd(angle: .pi, axis: SIMD3(1, 0, 0)) : simd_quatd(from: w, to: down)
+        let m = simd_double3x3(q) * r
+        // Zerlegung von Rz · Ry · Rx
+        let sy = max(-1, min(1, -m.columns.0.z))
+        var a = SIMD3<Double>(0, asin(sy), 0)
+        if abs(sy) < 0.999999 {
+            a.x = atan2(m.columns.1.z, m.columns.2.z)
+            a.z = atan2(m.columns.0.y, m.columns.0.x)
+        } else {
+            a.z = atan2(-m.columns.1.x, m.columns.1.y)
+        }
+        // Rundungsreste entfernen (0,0001°)
+        let deg = a * (180 / .pi)
+        func clean(_ v: Double) -> Double { let x = (v * 1e4).rounded() / 1e4; return x == 0 ? 0 : x }
+        return SIMD3(clean(deg.x), clean(deg.y), clean(deg.z))
+    }
 }

@@ -49,6 +49,11 @@ final class AppModel {
     /// Erhöhen, um die Kamera zurückzusetzen
     var cameraResetToken = 0
 
+    /// Rückgängig und Wiederholen
+    let history = History()
+    /// Wartet darauf, dass die Fläche angetippt wird, auf der das Objekt liegen soll
+    var layingFlat = false
+
     // MARK: Drucker
 
     /// Gespeicherte Drucker (Zugangscodes liegen im Schlüsselbund)
@@ -311,7 +316,10 @@ final class AppModel {
             printerTrays = st.trays.filter { !$0.isEmpty }
             printerTraysRaw = st.rawTrays
             if printerTrays.isEmpty { filamentSyncMessage = "Der Drucker meldet kein eingelegtes Filament." }
+            // Vom Drucker gelesene Farben sind kein Arbeitsschritt, den man rückgängig machen will
+            history.commit()
             syncWithTrays()
+            history.rebase()
         } catch {
             if !silent { filamentSyncMessage = error.localizedDescription }
         }
@@ -412,6 +420,7 @@ final class AppModel {
             settings.selectPrinter(p.model)
         }
         if let d = UserDefaults.standard.data(forKey: Self.settingsKey), !d.isEmpty {} else { saveSettings() }
+        history.start(self)
     }
 
     var selected: PlateObject? { objects.first { $0.id == selectedID } }
@@ -611,6 +620,14 @@ final class AppModel {
     }
 
     func objectChanged() { invalidateResult() }
+
+    /// Dreht das Objekt so, dass die Fläche mit dieser Normalen (Koordinaten des Meshs) unten liegt
+    func layFlat(_ o: PlateObject, normal: SIMD3<Double>) {
+        layingFlat = false
+        guard simd_length(normal) > 1e-6 else { return }
+        o.rotation = Matrix.rotation(laying: normal, current: o.baseTransform)
+        objectChanged()
+    }
 
     var allObjectsFit: Bool {
         objects.allSatisfy { $0.fits(bedX: settings.bedSizeX, bedY: settings.bedSizeY, maxZ: settings.maxHeight) }

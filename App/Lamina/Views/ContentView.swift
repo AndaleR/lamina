@@ -407,9 +407,25 @@ private struct ToolRail: View {
             }
             Button { model.cameraResetToken += 1 } label: { Label("Ansicht zurücksetzen", systemImage: "viewfinder") }
                 .buttonStyle(ToolButtonStyle())
+            if model.mode == .prepare {
+                Capsule().fill(Color.white.opacity(0.14)).frame(width: 22, height: 1).padding(.vertical, 3)
+                Button { withAnimation(.smooth) { model.history.undo() } } label: { Label("Rückgängig", systemImage: "arrow.uturn.backward") }
+                    .buttonStyle(ToolButtonStyle())
+                    .disabled(!model.history.canUndo || model.isSlicing)
+                    .opacity(model.history.canUndo ? 1 : 0.35)
+                    .keyboardShortcut("z", modifiers: .command)
+                if model.history.canRedo {
+                    Button { withAnimation(.smooth) { model.history.redo() } } label: { Label("Wiederholen", systemImage: "arrow.uturn.forward") }
+                        .buttonStyle(ToolButtonStyle())
+                        .disabled(model.isSlicing)
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .transition(.opacity.combined(with: .scale))
+                }
+            }
         }
         .padding(5)
         .glass(radius: 27)
+        .animation(.snappy(duration: 0.25), value: model.history.canRedo)
     }
 }
 
@@ -448,7 +464,15 @@ private struct ObjectBar: View {
                     .font(.footnote.weight(.semibold)).foregroundStyle(Theme.warning)
                     .padding(.horizontal, 14).padding(.vertical, 8).glass(radius: 16)
             }
+            if model.layingFlat {
+                Text("Tippe auf die Fläche, die unten liegen soll.")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 8).glass(radius: 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             HStack(spacing: 2) {
+                action("Auflegen", "arrow.down.to.line", tint: model.layingFlat ? Theme.accent : .white) { model.layingFlat.toggle() }
                 action("Kippen", "rotate.3d") { turn(\.x) }
                 action("Drehen", "rotate.right") { turn(\.z) }
                 action("Duplizieren", "plus.square.on.square") { model.duplicateSelected() }
@@ -457,6 +481,8 @@ private struct ObjectBar: View {
             .padding(5)
             .glass(radius: 24)
         }
+        .animation(.snappy(duration: 0.25), value: model.layingFlat)
+        .onDisappear { model.layingFlat = false }
     }
 
     private func turn(_ axis: WritableKeyPath<SIMD3<Double>, Double>) {
@@ -474,7 +500,7 @@ private struct ObjectBar: View {
                 Text(title).font(.caption2.weight(.medium))
             }
             .foregroundStyle(tint)
-            .frame(width: 82, height: 54)
+            .frame(width: 70, height: 54)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())

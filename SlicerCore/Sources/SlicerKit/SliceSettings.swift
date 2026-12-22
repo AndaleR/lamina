@@ -84,6 +84,13 @@ public struct SliceSettings: Codable, Equatable, Sendable {
     public var speedSparseInfill = 270.0, speedSolidInfill = 250.0
     public var speedSupport = 150.0, speedFirstLayer = 50.0, speedTravel = 500.0
 
+    // Brücken, Überhänge, erste Schicht
+    public var bridgeSpeed = 50.0
+    /// Überstehende Wände langsamer drucken (Stufen aus dem Profil)
+    public var overhangSlowdown = true
+    /// Einrücken der ersten Schicht gegen den „Elefantenfuß“ (mm)
+    public var elephantFoot = 0.15
+
     // Beschleunigungen (mm/s², 0 = Standardwert)
     public var accelDefault = 10000.0, accelOuterWall = 5000.0, accelInnerWall = 0.0
     public var accelSparseInfill = 0.0, accelTravel = 10000.0, accelFirstLayer = 500.0
@@ -159,7 +166,28 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.wipeDistance = d(.wipeDistance, s.wipeDistance)
         s.startGcodeOverride = d(.startGcodeOverride, s.startGcodeOverride)
         s.endGcodeOverride = d(.endGcodeOverride, s.endGcodeOverride)
+        s.bridgeSpeed = d(.bridgeSpeed, s.bridgeSpeed); s.overhangSlowdown = d(.overhangSlowdown, s.overhangSlowdown)
+        s.elephantFoot = d(.elephantFoot, s.elephantFoot)
+        // Vor Build 14 gespeichert: Werte aus den gewählten Profilen nachtragen
+        if !c.contains(.bridgeSpeed), let r = s.resolvedProfile { s.applySpanValues(r) }
         self = s
+    }
+
+    /// Werte für Brücken, Überhänge und erste Schicht aus dem Prozess- und Filamentprofil
+    private mutating func applySpanValues(_ r: ResolvedProfile) {
+        applyBridgeSpeed(r)
+        overhangSlowdown = (r.process("enable_overhang_speed") ?? "1") != "0"
+        elephantFoot = r.processDouble("elefant_foot_compensation") ?? elephantFoot
+    }
+
+    /// Manche Filamente bringen eigene Geschwindigkeiten für Brücken und Überhänge mit
+    private static func filamentRulesSpans(_ r: ResolvedProfile) -> Bool {
+        r.filament("override_process_overhang_speed") == "1"
+    }
+
+    private mutating func applyBridgeSpeed(_ r: ResolvedProfile) {
+        let own = Self.filamentRulesSpans(r) ? r.filamentDouble("filament_bridge_speed") : nil
+        bridgeSpeed = own ?? r.processDouble("bridge_speed") ?? bridgeSpeed
     }
 
     // MARK: Profile
@@ -284,6 +312,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         accelSparseInfill = accel("sparse_infill_acceleration", accelSparseInfill)
         accelTravel = accel("travel_acceleration", accelTravel)
         accelFirstLayer = accel("initial_layer_acceleration", accelFirstLayer)
+        applySpanValues(r)
         supportThresholdAngle = r.processDouble("support_threshold_angle").flatMap { $0 > 0 ? $0 : nil } ?? supportThresholdAngle
         supportXYDistance = r.processDouble("support_object_xy_distance") ?? supportXYDistance
         if let z = r.processDouble("support_top_z_distance"), layerHeight > 0 {
@@ -319,6 +348,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         retractLength = r.filamentDouble("filament_retraction_length") ?? r.machineDouble("retraction_length") ?? retractLength
         retractSpeed = r.filamentDouble("filament_retraction_speed") ?? r.machineDouble("retraction_speed") ?? retractSpeed
         zHop = r.filamentDouble("filament_z_hop") ?? r.machineDouble("z_hop") ?? zHop
+        applyBridgeSpeed(r)
         applyBedType(bedType)
     }
 
@@ -371,6 +401,21 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.retract_min_travel = retractMinTravel; s.z_hop = zHop
         s.wipe_distance = wipeDistance
         s.flow_ratio = flowRatio
+        s.bridge_speed = bridgeSpeed
+        s.overhang_slowdown = overhangSlowdown ? 1 : 0
+        s.elephant_foot = elephantFoot
+        if let r = resolvedProfile {
+            let own = Self.filamentRulesSpans(r)
+            func speed(_ key: String) -> Double {
+                (own ? r.filamentDouble("filament_" + key) : nil) ?? r.processDouble(key) ?? 0
+            }
+            s.overhang_speed = (speed("overhang_1_4_speed"), speed("overhang_2_4_speed"), speed("overhang_3_4_speed"),
+                                speed("overhang_4_4_speed"), speed("overhang_totally_speed"))
+            if let f = r.processDouble("bridge_flow"), f > 0 { s.bridge_flow = f }
+            let cool = (r.filament("enable_overhang_bridge_fan") ?? "1") != "0"
+            s.overhang_fan_speed = cool ? (r.filamentDouble("overhang_fan_speed") ?? 100) / 100 : -1
+            s.overhang_fan_threshold = (r.filamentDouble("overhang_fan_threshold") ?? 50) / 100
+        }
         setCString(&s.filament_type, filamentType)
         setCString(&s.printer_model, printerModel)
         setCString(&s.printer_settings_id, printerSettingsId)
