@@ -212,7 +212,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     // MARK: Abgleich mit dem Modell
 
     func sync() {
-        guard let v = view else { return }
+        guard view != nil else { return }
         let st = model.settings
         let bed = SIMD4(st.bedSizeX, st.bedSizeY, st.maxHeight,
                         Double(BedType.allCases.firstIndex(of: st.bedType) ?? 0))
@@ -391,11 +391,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         let filamentColors: [SIMD4<Float>]? = builtByFilament ? result.plan.used.map { u in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             SceneCoordinator.displayColor(hex: u.settings.filamentColor).getRed(&r, green: &g, blue: &b, alpha: &a)
-            // etwas heller, weil die Stränge sich gegenseitig abdunkeln
-            var c = SIMD3(SceneCoordinator.linear(r), SceneCoordinator.linear(g), SceneCoordinator.linear(b)) * 1.7
-            // gemeinsam begrenzen, sonst verschiebt sich der Farbton (Gelb wurde grünlich)
-            c /= max(1, c.max())
-            return SIMD4(c.x, c.y, c.z, 1)
+            return SceneCoordinator.strandColor(SIMD4(Float(r), Float(g), Float(b), 1))
         } : nil
         buildTask = Task { [weak self] in
             let batch = 12
@@ -548,6 +544,14 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     /// Ab so vielen Segmenten werden weitere Schichten als Linien gezeichnet (Speicher)
     nonisolated static let ribbonSegmentBudget = 1_200_000
 
+    /// Farbe eines Strangs für die Eckpunkte: linear und etwas heller, weil die Stränge sich gegenseitig abdunkeln
+    nonisolated static func strandColor(_ s: SIMD4<Float>) -> SIMD4<Float> {
+        var c = SIMD3(linear(CGFloat(s.x)), linear(CGFloat(s.y)), linear(CGFloat(s.z))) * 1.7
+        // gemeinsam begrenzen, sonst verschiebt sich der Farbton (Gelb wurde grünlich)
+        c /= max(1, c.max())
+        return SIMD4(c.x, c.y, c.z, 1)
+    }
+
     nonisolated static func color(for kind: PathKind) -> SIMD4<Float> {
         switch kind {
         case .outerWall: return SIMD4(1.0, 0.48, 0.10, 1)
@@ -569,7 +573,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         var out = LayerLines()
         let z = Float(result.layerZ(layer))
         for path in result.paths(layer: layer) where !hidden.contains(path.kind) {
-            let c = filamentColors.flatMap { $0.indices.contains(path.filament) ? $0[path.filament] : nil } ?? color(for: path.kind)
+            let c = filamentColors.flatMap { $0.indices.contains(path.filament) ? $0[path.filament] : nil } ?? strandColor(color(for: path.kind))
             let pts = path.points
             guard pts.count >= 2 else { continue }
             for k in 1..<pts.count {
