@@ -279,7 +279,7 @@ private struct TopBar: View {
 
     private var moreMenu: some View {
         Menu {
-            Button { importing = true } label: { Label("Hinzufügen oder öffnen", systemImage: "plus") }
+            Button { importing = true } label: { Label("Datei öffnen", systemImage: "folder") }
             Button { Task { if let d = await model.makeProject() { project = ProjectDocument(data: d) } } } label: {
                 Label("Projekt sichern", systemImage: "square.and.arrow.down")
             }
