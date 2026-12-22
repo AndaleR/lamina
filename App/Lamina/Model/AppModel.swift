@@ -19,31 +19,63 @@ enum SliceState: Equatable {
 @MainActor
 @Observable
 final class AppModel {
-    var objects: [PlateObject] = []
-    var selectedID: UUID?
+    /// Immer mindestens eine
+    var plates: [Plate] = [Plate(name: "Platte 1")]
+    var currentPlateID: UUID?
+    var plate: Plate { plates.first { $0.id == currentPlateID } ?? plates[0] }
+
+    // Inhalt der gewählten Platte
+    var objects: [PlateObject] {
+        get { plate.objects }
+        set { plate.objects = newValue }
+    }
+    var selectedID: UUID? {
+        get { plate.selectedID }
+        set { plate.selectedID = newValue }
+    }
+    /// Alle Platten leer: Startbildschirm
+    var isEmpty: Bool { plates.count == 1 && plates[0].objects.isEmpty }
+    var allObjects: [PlateObject] { plates.flatMap(\.objects) }
     var mode: WorkMode = .prepare
 
     var settings: SliceSettings {
         didSet {
             guard settings != oldValue else { return }
             saveSettings()
-            invalidateResult()
+            for p in plates { p.touch() }
         }
     }
 
     var sliceState: SliceState = .idle
-    private(set) var result: SliceResult?
-    private(set) var resultIsStale = false
-    var previewLayer = 0
+    private(set) var result: SliceResult? {
+        get { plate.result }
+        set { plate.result = newValue }
+    }
+    private(set) var resultIsStale: Bool {
+        get { plate.resultIsStale }
+        set { plate.resultIsStale = newValue }
+    }
+    var previewLayer: Int {
+        get { plate.previewLayer }
+        set { plate.previewLayer = newValue }
+    }
     var onlyCurrentLayer = false
     var showModelsInPreview = false
     var hiddenKinds: Set<PathKind> = []
     /// Vorschau nach Filamentfarbe statt nach Linientyp (nur bei mehreren Filamenten)
     var previewByFilament = true
     /// Farbwechsel ab einer Höhe (gilt für alle Objekte auf der Platte)
-    var colorChanges: [ColorChange] = [] {
-        didSet { if colorChanges != oldValue { invalidateResult() } }
+    var colorChanges: [ColorChange] {
+        get { plate.colorChanges }
+        set {
+            guard newValue != plate.colorChanges else { return }
+            plate.colorChanges = newValue
+            invalidateResult()
+        }
     }
+    /// Drucker, dessen Status gerade die Druckansicht liefert
+    @ObservationIgnored var monitoredPrinter: UUID?
+    @ObservationIgnored var sessionText = ""
 
     var alertMessage: String?
     var recentFiles: [RecentFile] = RecentFiles.list()
@@ -96,7 +128,7 @@ final class AppModel {
         get {
             _ = accessCodeVersion
             guard let id = printer?.id else { return "" }
-            return Keychain.load("access-code-\(id.uuidString)") ?? ""
+            return accessCode(for: id)
         }
         set {
             guard let id = printer?.id else { return }
@@ -105,6 +137,8 @@ final class AppModel {
         }
     }
     private var accessCodeVersion = 0
+
+    func accessCode(for id: UUID) -> String { Keychain.load("access-code-\(id.uuidString)") ?? "" }
 
     var printerReady: Bool { (printer?.isComplete ?? false) && !accessCode.isEmpty }
 
@@ -285,16 +319,18 @@ final class AppModel {
     func removeFilament(_ i: Int) {
         guard i > 0, settings.extraFilaments.indices.contains(i - 1) else { return }
         settings.extraFilaments.remove(at: i - 1)
-        for o in objects {
-            if o.filament == i { o.filament = 0 } else if o.filament > i { o.filament -= 1 }
+        for p in plates {
+            for o in p.objects {
+                if o.filament == i { o.filament = 0 } else if o.filament > i { o.filament -= 1 }
+            }
+            p.colorChanges = p.colorChanges.compactMap { c in
+                if c.filament == i { return nil }
+                var n = c
+                if n.filament > i { n.filament -= 1 }
+                return n
+            }
+            p.touch()
         }
-        colorChanges = colorChanges.compactMap { c in
-            if c.filament == i { return nil }
-            var n = c
-            if n.filament > i { n.filament -= 1 }
-            return n
-        }
-        invalidateResult()
     }
 
     func addColorChange(z: Double, filament: Int? = nil) {
@@ -485,14 +521,11 @@ final class AppModel {
             }.value
             if file.project != nil {
                 let p = PendingProject(file: file, fileName: name)
-                if objects.isEmpty { await openProject(p) } else { pendingProject = p }
+                if isEmpty { await openProject(p) } else { pendingProject = p }
             } else if file.entries.count == 1 {
                 await add3MFObjects(file: file, indices: [0], fileName: name)
             } else {
-                // Standard: Objekte der ersten Platte
-                let first = file.plates.first ?? 0
-                let pre = Set(file.entries.filter { $0.plate == first }.map(\.id))
-                pending3MF = Pending3MF(file: file, fileName: name, selection: pre)
+                pending3MF = Pending3MF(file: file, fileName: name, selection: Set(file.entries.map(\.id)))
             }
         } catch {
             alertMessage = "\(name).3mf: \(error.localizedDescription)"
@@ -502,7 +535,55 @@ final class AppModel {
     func confirm3MF() async {
         guard let p = pending3MF else { return }
         pending3MF = nil
-        await add3MFObjects(file: p.file, indices: p.selection.sorted(), fileName: p.fileName)
+        if p.separate && p.file.plates.count > 1 {
+            await add3MFPlates(file: p.file, selection: p.selection, fileName: p.fileName)
+        } else {
+            await add3MFObjects(file: p.file, indices: p.selection.sorted(), fileName: p.fileName)
+        }
+    }
+
+    /// Jede Platte der Datei wird eine eigene Platte; die Anordnung der Objekte bleibt erhalten
+    private func add3MFPlates(file: ThreeMFFile, selection: Set<Int>, fileName: String) async {
+        let wasEmpty = isEmpty
+        var first: Plate?
+        for number in file.plates {
+            let entries = file.entries.filter { $0.plate == number && selection.contains($0.id) }
+            guard !entries.isEmpty else { continue }
+            do {
+                let meshes = try await Task.detached(priority: .userInitiated) {
+                    try entries.map { try file.mesh(at: $0.id) }
+                }.value
+                let lo = meshes.map(\.boundsMin).reduce(SIMD3(repeating: .infinity)) { simd_min($0, $1) }
+                let hi = meshes.map(\.boundsMax).reduce(SIMD3(repeating: -.infinity)) { simd_max($0, $1) }
+                let middle = SIMD2(Double(lo.x + hi.x), Double(lo.y + hi.y)) / 2
+                var loaded: [PlateObject] = []
+                for (e, m) in zip(entries, meshes) {
+                    let c = SIMD2(Double(m.center.x), Double(m.center.y))
+                    loaded.append(PlateObject(name: freeName(e.name, in: loaded), mesh: m, position: bedCenter + c - middle))
+                }
+                let target: Plate
+                if first == nil && plate.objects.isEmpty { target = plate } else {
+                    target = Plate(name: freePlateName())
+                    plates.append(target)
+                }
+                let wanted = "Platte \(number)"
+                if number > 0, !plates.contains(where: { $0 !== target && $0.name == wanted }) { target.name = wanted }
+                target.objects = loaded
+                target.selectedID = loaded.first?.id
+                target.colorChanges = []
+                target.print = nil
+                target.touch()
+                if !fits(target) { arrange(target) }
+                if first == nil { first = target }
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+        }
+        guard let first else { return }
+        if wasEmpty { projectName = fileName }
+        currentPlateID = first.id
+        cameraResetToken += 1
+        mode = .prepare
     }
 
     private func add3MFObjects(file: ThreeMFFile, indices: [Int], fileName: String) async {
@@ -557,7 +638,9 @@ final class AppModel {
     }
 
     /// „Kugel“, „Kugel 2“, „Kugel 3“ …
-    func freeName(_ wanted: String) -> String {
+    func freeName(_ wanted: String) -> String { freeName(wanted, in: objects) }
+
+    private func freeName(_ wanted: String, in objects: [PlateObject]) -> String {
         var base = wanted
         if let r = wanted.range(of: " [0-9]+$", options: .regularExpression), objects.contains(where: { $0.name == wanted }) {
             base = String(wanted[..<r.lowerBound])
@@ -586,20 +669,112 @@ final class AppModel {
         invalidateResult()
     }
 
+    /// Leert die gewählte Platte
     func deleteAll() {
-        objects.removeAll()
-        selectedID = nil
-        colorChanges = []
+        clear(plate)
+        if allObjects.isEmpty {
+            settings.extraFilaments = []
+            if isEmpty { projectName = nil }
+        } else {
+            cleanUpFilaments()
+        }
+        mode = .prepare
+        cameraResetToken += 1
+    }
+
+    private func clear(_ p: Plate) {
+        p.objects = []
+        p.selectedID = nil
+        p.colorChanges = []
+        p.result = nil
+        p.resultIsStale = false
+        p.print = nil
+    }
+
+    // MARK: Platten
+
+    func freePlateName() -> String {
+        var n = plates.count + 1
+        while plates.contains(where: { $0.name == "Platte \(n)" }) { n += 1 }
+        return "Platte \(n)"
+    }
+
+    func selectPlate(_ id: UUID) {
+        guard !isSlicing, id != plate.id, let target = plates.first(where: { $0.id == id }) else { return }
+        history.commit()
+        layerPlayback?.cancel()
+        isPlayingLayers = false
+        layingFlat = false
+        currentPlateID = id
+        if target.result == nil { mode = .prepare }
+        dropOldResults()
+        history.rebase()
+    }
+
+    /// Fertige Druckdaten anderer Platten freigeben, wenn sie zu viel Speicher belegen
+    private func dropOldResults() {
+        var budget = 150_000_000
+        for p in plates where p !== plate {
+            guard let r = p.result else { continue }
+            budget -= r.gcode.count
+            if budget < 0 { p.result = nil; p.resultIsStale = false }
+        }
+    }
+
+    /// Bei knappem Speicher nur das Ergebnis der gewählten Platte behalten
+    func dropOtherResults() {
+        for p in plates where p !== plate { p.result = nil; p.resultIsStale = false }
+    }
+
+    func addPlate() {
+        guard !isSlicing else { return }
+        let p = Plate(name: freePlateName())
+        plates.append(p)
+        selectPlate(p.id)
+    }
+
+    func duplicatePlate(_ p: Plate) {
+        guard !isSlicing else { return }
+        let n = Plate(name: freePlateName())
+        n.objects = p.objects.map { o in
+            let c = o.copy()
+            c.position = o.position
+            return c
+        }
+        n.selectedID = n.objects.first?.id
+        n.colorChanges = p.colorChanges
+        if let i = plates.firstIndex(where: { $0 === p }) { plates.insert(n, at: i + 1) } else { plates.append(n) }
+        selectPlate(n.id)
+    }
+
+    func deletePlate(_ p: Plate) {
+        guard !isSlicing, let i = plates.firstIndex(where: { $0 === p }) else { return }
+        guard plates.count > 1 else { deleteAll(); return }
+        if p === plate { selectPlate(plates[i == 0 ? 1 : i - 1].id) }
+        plates.removeAll { $0 === p }
+        if allObjects.isEmpty { settings.extraFilaments = [] } else { cleanUpFilaments() }
+        if isEmpty { projectName = nil; cameraResetToken += 1 }
+    }
+
+    /// Alle Platten schließen, zurück zum Startbildschirm
+    func closeAll() {
+        guard !isSlicing else { return }
+        layerPlayback?.cancel()
+        isPlayingLayers = false
+        layingFlat = false
+        let p = Plate(name: "Platte 1")
+        plates = [p]
+        currentPlateID = p.id
         settings.extraFilaments = []
         projectName = nil
-        result = nil
-        resultIsStale = false
         mode = .prepare
         cameraResetToken += 1
     }
 
     /// Einfache Reihen-Packung auf dem Bett, mittig ausgerichtet.
-    func arrange() {
+    func arrange(_ which: Plate? = nil) {
+        let target = which ?? plate
+        let objects = target.objects
         guard !objects.isEmpty else { return }
         let gap = 6.0
         let bedX = settings.bedSizeX, bedY = settings.bedSizeY
@@ -626,7 +801,7 @@ final class AppModel {
             }
             y -= rowHeights[ri] + gap
         }
-        invalidateResult()
+        target.touch()
     }
 
     func objectChanged() { invalidateResult() }
@@ -639,14 +814,16 @@ final class AppModel {
         objectChanged()
     }
 
-    var allObjectsFit: Bool {
-        objects.allSatisfy { $0.fits(bedX: settings.bedSizeX, bedY: settings.bedSizeY, maxZ: settings.maxHeight) }
+    var allObjectsFit: Bool { fits(plate) }
+
+    func fits(_ p: Plate) -> Bool {
+        p.objects.allSatisfy { $0.fits(bedX: settings.bedSizeX, bedY: settings.bedSizeY, maxZ: settings.maxHeight) }
     }
 
     // MARK: Slicen
 
     func invalidateResult() {
-        if result != nil { resultIsStale = true }
+        plate.touch()
     }
 
     func slice() {
@@ -654,6 +831,7 @@ final class AppModel {
         let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform, filament: $0.filament) }
         let settings = self.settings
         let changes = colorChanges
+        let target = plate
         let job = SliceJob()
         self.job = job
         sliceState = .slicing(0)
@@ -670,9 +848,9 @@ final class AppModel {
             do {
                 let r = try await job.run(objects: objs, settings: settings, colorChanges: changes)
                 guard let self, self.job === job else { return }
-                self.result = r
-                self.resultIsStale = false
-                self.previewLayer = 0
+                target.result = r
+                target.resultIsStale = false
+                target.previewLayer = 0
                 self.sliceState = .idle
                 self.mode = .preview
                 self.playLayers()
@@ -720,7 +898,8 @@ final class AppModel {
     // MARK: Export
 
     var exportName: String {
-        return "\(projectFileName)_\(settings.filamentType.replacingOccurrences(of: "/", with: "-"))"
+        let part = plates.count > 1 ? " \(plate.name)" : ""
+        return "\(projectFileName)\(part)_\(settings.filamentType.replacingOccurrences(of: "/", with: "-"))"
     }
 
     // MARK: Speicherung
@@ -757,4 +936,6 @@ struct Pending3MF: Identifiable {
     let file: ThreeMFFile
     let fileName: String
     var selection: Set<Int>
+    /// Platten der Datei als eigene Platten öffnen
+    var separate = true
 }

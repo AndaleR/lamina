@@ -13,6 +13,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 - Dünne Wände und schmale Lücken mit angepasster Bahnbreite, wählbare Nahtposition, Lochausgleich
 - Gleichmäßige Oberseiten, auf Wunsch gebügelt
 - Gerade Stützen oder Baumstützen
+- Mehrere Platten nebeneinander (auch aus 3MF-Projekten), gedruckte Platten werden markiert
 - Projekte sichern und öffnen (3MF, die Objekte lesen auch andere Slicer)
 - Rückgängig/Wiederholen, Fläche antippen und auflegen
 - **Alle Bambu-Lab-Drucker** (A1 mini, A1, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2S, H2D,

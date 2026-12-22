@@ -20,14 +20,29 @@ final class History {
         }
     }
 
+    private struct PlateState: Equatable {
+        let plate: Plate
+        let name: String
+        let items: [Item]
+        let changes: [ColorChange]
+        static func == (a: PlateState, b: PlateState) -> Bool {
+            a.plate === b.plate && a.name == b.name && a.items == b.items && a.changes == b.changes
+        }
+    }
+
     private struct State: Equatable {
-        var items: [Item]
-        var changes: [ColorChange]
+        var plates: [PlateState]
+        /// Wohin „Rückgängig“ springt; ein Wechsel der Platte allein ist kein Schritt
+        var currentPlate: UUID
         var settings: SliceSettings
         var printerID: UUID?
         var source: BambuPrinterConfig.FilamentSource?
         var slot: Int?
         var unit: Int?
+        static func == (a: State, b: State) -> Bool {
+            a.plates == b.plates && a.settings == b.settings && a.printerID == b.printerID
+                && a.source == b.source && a.slot == b.slot && a.unit == b.unit
+        }
     }
 
     private(set) var canUndo = false
@@ -117,9 +132,11 @@ final class History {
     private func snapshot() -> State? {
         guard let m = model else { return nil }
         let p = m.printer
-        return State(items: m.objects.map {
-            Item(object: $0, name: $0.name, position: $0.position, rotation: $0.rotation, scale: $0.scale, filament: $0.filament)
-        }, changes: m.colorChanges, settings: m.settings, printerID: p?.id, source: p?.source, slot: p?.amsSlot, unit: p?.amsUnit)
+        return State(plates: m.plates.map { p in
+            PlateState(plate: p, name: p.name, items: p.objects.map {
+                Item(object: $0, name: $0.name, position: $0.position, rotation: $0.rotation, scale: $0.scale, filament: $0.filament)
+            }, changes: p.colorChanges)
+        }, currentPlate: m.plate.id, settings: m.settings, printerID: p?.id, source: p?.source, slot: p?.amsSlot, unit: p?.amsUnit)
     }
 
     private func apply(_ s: State, to m: AppModel) {
@@ -130,20 +147,30 @@ final class History {
             m.printer = p
         }
         m.settings = s.settings
-        for i in s.items {
-            let o = i.object
-            o.name = i.name
-            o.position = i.position
-            if o.rotation != i.rotation { o.rotation = i.rotation }
-            if o.scale != i.scale { o.scale = i.scale }
-            o.filament = i.filament
+        let wasEmpty = m.isEmpty
+        let before = snapshot()?.plates ?? []
+        for ps in s.plates {
+            // Platten ohne Änderung behalten ihr Ergebnis
+            if before.contains(ps) { continue }
+            for i in ps.items {
+                let o = i.object
+                o.name = i.name
+                o.position = i.position
+                if o.rotation != i.rotation { o.rotation = i.rotation }
+                if o.scale != i.scale { o.scale = i.scale }
+                o.filament = i.filament
+            }
+            let p = ps.plate
+            p.name = ps.name
+            p.objects = ps.items.map(\.object)
+            p.colorChanges = ps.changes
+            if !p.objects.contains(where: { $0.id == p.selectedID }) { p.selectedID = p.objects.last?.id }
+            if before.contains(where: { $0.plate === p }) { p.touch() }
         }
-        let wasEmpty = m.objects.isEmpty
-        m.objects = s.items.map(\.object)
-        m.colorChanges = s.changes
+        m.plates = s.plates.map(\.plate)
+        m.currentPlateID = s.currentPlate
         m.layingFlat = false
-        if m.selected == nil { m.selectedID = m.objects.last?.id }
-        if wasEmpty && !m.objects.isEmpty { m.cameraResetToken += 1 }
-        m.objectChanged()
+        if m.plate.result == nil { m.mode = .prepare }
+        if wasEmpty != m.isEmpty { m.cameraResetToken += 1 }
     }
 }

@@ -10,6 +10,20 @@ struct ThreeMFPicker: View {
         NavigationStack {
             if let p = model.pending3MF {
                 List {
+                    if p.file.plates.count > 1 {
+                        Section {
+                            Toggle(isOn: Binding(get: { model.pending3MF?.separate ?? true },
+                                                 set: { model.pending3MF?.separate = $0 })) {
+                                VStack(alignment: .leading) {
+                                    Text("Platten getrennt öffnen")
+                                    Text("Jede Platte der Datei bleibt eine eigene Platte.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .tint(Theme.accent)
+                            .listRowBackground(Theme.card)
+                        }
+                    }
                     ForEach(p.file.plates, id: \.self) { plate in
                         Section {
                             ForEach(p.file.entries.filter { $0.plate == plate }) { entry in
@@ -43,7 +57,7 @@ struct ThreeMFPicker: View {
                         Button("Abbrechen") { model.pending3MF = nil }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Importieren (\(p.selection.count))") {
+                        Button(importTitle(p)) {
                             Task { await model.confirm3MF() }
                         }
                         .disabled(p.selection.isEmpty)
@@ -59,6 +73,12 @@ struct ThreeMFPicker: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func importTitle(_ p: Pending3MF) -> String {
+        let n = Set(p.file.entries.filter { p.selection.contains($0.id) }.map(\.plate)).count
+        if p.separate && n > 1 { return "\(n) Platten öffnen" }
+        return "Öffnen (\(p.selection.count))"
     }
 
     private func binding(for id: Int) -> Binding<Bool> {

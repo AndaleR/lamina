@@ -13,9 +13,14 @@ enum FilamentPick {
 extension AppModel {
     /// Filamente, die Objekte oder Farbwechsel gerade benutzen
     var usedFilaments: [Int] {
+        used(on: [plate])
+    }
+
+    private func used(on list: [Plate]) -> [Int] {
+        let objects = list.flatMap(\.objects)
         guard !objects.isEmpty else { return [0] }
         let valid = 0..<filamentCount
-        let all = objects.map(\.filament) + colorChanges.map(\.filament)
+        let all = objects.map(\.filament) + list.flatMap(\.colorChanges).map(\.filament)
         return Array(Set(all.map { valid.contains($0) ? $0 : 0 })).sorted()
     }
 
@@ -48,7 +53,7 @@ extension AppModel {
     func paint(_ pick: FilamentPick, targets: [PlateObject]) {
         guard !targets.isEmpty else { return }
         let ids = Set(targets.map(\.id))
-        let elsewhere = Set(objects.filter { !ids.contains($0.id) }.map(\.filament) + colorChanges.map(\.filament))
+        let elsewhere = Set(allObjects.filter { !ids.contains($0.id) }.map(\.filament) + plates.flatMap(\.colorChanges).map(\.filament))
         var index = existing(pick)
         if index == nil {
             if let free = targets.map(\.filament).first(where: { !elsewhere.contains($0) }) {
@@ -168,19 +173,21 @@ extension AppModel {
 
     /// Entfernt Filamente, die nicht mehr gebraucht werden
     func cleanUpFilaments() {
-        guard !objects.isEmpty else { return }
-        let used = usedFilaments
+        guard !allObjects.isEmpty else { return }
+        let used = self.used(on: plates)
         if !used.contains(0), let i = used.first {
             // Hauptfilament wird nicht mehr benutzt: das erste benutzte rückt nach
             makePrimary(settings.extraFilaments[i - 1])
-            for o in objects where o.filament == i { o.filament = 0 }
-            colorChanges = colorChanges.map { c in
-                var n = c
-                if n.filament == i { n.filament = 0 }
-                return n
+            for p in plates {
+                for o in p.objects where o.filament == i { o.filament = 0 }
+                p.colorChanges = p.colorChanges.map { c in
+                    var n = c
+                    if n.filament == i { n.filament = 0 }
+                    return n
+                }
             }
         }
-        let keep = usedFilaments
+        let keep = self.used(on: plates)
         for i in stride(from: filamentCount - 1, to: 0, by: -1) where !keep.contains(i) { removeFilament(i) }
     }
 }
