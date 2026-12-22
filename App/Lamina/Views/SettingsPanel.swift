@@ -255,8 +255,8 @@ private struct QualityLevel: Identifiable {
                 IntRow(title: "Kontaktschichten", value: $model.settings.supportInterfaceLayers, range: 0...5)
             }
             RowDivider()
-            NumberRow(title: "Brim-Breite", value: $model.settings.brimWidth, unit: "mm", step: 1, range: 0...20, digits: 1)
-            IntRow(title: "Skirt-Linien", value: $model.settings.skirtLoops, range: 0...5)
+            NumberRow(title: "Rand am Boden (Brim)", value: $model.settings.brimWidth, unit: "mm", step: 1, range: 0...20, digits: 1)
+            if expert { IntRow(title: "Skirt-Linien", value: $model.settings.skirtLoops, range: 0...5) }
             if s.skirtLoops > 0 && expert {
                 NumberRow(title: "Skirt-Abstand", value: $model.settings.skirtDistance, unit: "mm", step: 1, range: 0.5...20, digits: 1)
             }

@@ -230,10 +230,10 @@ final class AppModel {
             }
             let a = t.type.uppercased(), b = s.filamentType.uppercased()
             if plan.isMulti, !a.isEmpty, !a.hasPrefix(b), !b.hasPrefix(a) {
-                return "Im Fach \(r.shortTitle) liegt \(t.type), geslicet wurde aber mit \(s.filamentType). Der Druck wurde nicht gestartet."
+                return "Im Fach \(r.shortTitle) liegt \(t.type), geslict wurde aber mit \(s.filamentType). Der Druck wurde nicht gestartet."
             }
             if let profile = s.resolvedProfile, let n = nozzle(of: t), n != profile.extruder {
-                return "Das Fach \(r.shortTitle) versorgt die \(profile.nozzleTitle(n)), geslicet wurde \(s.filamentTitle) aber für die \(profile.nozzleTitle(profile.extruder)). Bitte das Fach unter Profil neu auswählen und neu slicen. Der Druck wurde nicht gestartet."
+                return "Das Fach \(r.shortTitle) versorgt die \(profile.nozzleTitle(n)), geslict wurde \(s.filamentTitle) aber für die \(profile.nozzleTitle(profile.extruder)). Bitte das Fach unter Profil neu auswählen und neu slicen. Der Druck wurde nicht gestartet."
             }
         }
         return nil
@@ -308,6 +308,7 @@ final class AppModel {
             printerTrays = st.trays.filter { !$0.isEmpty }
             printerTraysRaw = st.rawTrays
             if printerTrays.isEmpty { filamentSyncMessage = "Der Drucker meldet kein eingelegtes Filament." }
+            syncWithTrays()
         } catch {
             if !silent { filamentSyncMessage = error.localizedDescription }
         }
@@ -492,7 +493,7 @@ final class AppModel {
                 }.value
                 let entry = file.entries[i]
                 let name = file.entries.count == 1 ? fileName : entry.name
-                let obj = PlateObject(name: name, mesh: mesh,
+                let obj = PlateObject(name: freeName(name), mesh: mesh,
                                       position: bedCenter)
                 if objects.isEmpty { cameraResetToken += 1 }
                 objects.append(obj)
@@ -514,7 +515,7 @@ final class AppModel {
                 let mesh = try await Task.detached(priority: .userInitiated) {
                     try MeshModel(stlData: data)
                 }.value
-                let obj = PlateObject(name: item.name, mesh: mesh,
+                let obj = PlateObject(name: freeName(item.name), mesh: mesh,
                                       position: bedCenter)
                 if objects.isEmpty { cameraResetToken += 1 }
                 objects.append(obj)
@@ -535,9 +536,21 @@ final class AppModel {
         await importFileData([("Kugel.stl", data)], remember: false)
     }
 
+    /// „Kugel“, „Kugel 2“, „Kugel 3“ …
+    private func freeName(_ wanted: String) -> String {
+        var base = wanted
+        if let r = wanted.range(of: " [0-9]+$", options: .regularExpression), objects.contains(where: { $0.name == wanted }) {
+            base = String(wanted[..<r.lowerBound])
+        }
+        var name = wanted, n = 2
+        while objects.contains(where: { $0.name == name }) { name = "\(base) \(n)"; n += 1 }
+        return name
+    }
+
     func duplicateSelected() {
         guard let s = selected else { return }
         let c = s.copy()
+        c.name = freeName(s.name)
         objects.append(c)
         selectedID = c.id
         arrange()

@@ -173,6 +173,7 @@ struct StatTile: View {
             Image(systemName: symbol)
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(tint)
+                .frame(height: 20)
             Text(value)
                 .font(.system(.title3, design: .rounded).weight(.semibold))
                 .monospacedDigit()

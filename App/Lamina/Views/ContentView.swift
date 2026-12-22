@@ -29,11 +29,13 @@ struct ContentView: View {
             TopBar(model: model, exporting: $exporting, sending: $sending, showPrinter: $showPrinter, importing: $importing)
             GeometryReader { geo in
                 HStack(spacing: 0) {
-                    viewport
+                    viewport(panel: empty ? 0 : min(390, geo.size.width * 0.46) + 12)
+                    .zIndex(0)
                     if !empty {
                         SidePanel(model: model, tab: $tab, exporting: $exporting, sending: $sending, showPrinter: $showPrinter)
                             .frame(width: min(390, geo.size.width * 0.46))
                             .padding([.trailing, .bottom], 12)
+                            .zIndex(1)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -41,7 +43,7 @@ struct ContentView: View {
         }
         .animation(.smooth(duration: 0.45), value: empty)
         .animation(.smooth(duration: 0.3), value: model.mode)
-        .background(Theme.canvas.ignoresSafeArea())
+        .background(LinearGradient(colors: [Color(hex: 0x1B2029), Theme.canvas], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.stlModel, .threeMF], allowsMultipleSelection: true) { res in
@@ -70,11 +72,19 @@ struct ContentView: View {
 
     // MARK: 3D-Ansicht
 
-    private var viewport: some View {
+    private func viewport(panel: CGFloat) -> some View {
         ZStack {
-            PlateSceneView(model: model)
-                .ignoresSafeArea(edges: .bottom)
-                .opacity(empty ? 0.45 : 1)
+            // Die Szene ist breiter als ihr Platz: Sie läuft unter der Seitenleiste weiter,
+            // die Mitte bleibt trotzdem in der Mitte der freien Fläche.
+            GeometryReader { g in
+                PlateSceneView(model: model)
+                    .frame(width: g.size.width + 2 * panel, height: g.size.height + g.safeAreaInsets.bottom + 40)
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .offset(x: -panel, y: -20)
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .opacity(empty ? 0.5 : 1)
 
             if empty {
                 StartScreen(model: model, importing: $importing)
@@ -136,28 +146,45 @@ private struct TopBar: View {
     private var fresh: Bool { model.result != nil && !model.resultIsStale }
 
     var body: some View {
-        ZStack {
-            HStack(spacing: 14) {
-                HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            ZStack {
+                HStack(spacing: 14) {
                     LayerMark().frame(width: 32, height: 32)
                     Text("Lamina").font(.system(.title3, design: .rounded).weight(.bold))
+                    Spacer()
+                    actions
                 }
-                Spacer()
-                PrinterChip(model: model, showPrinter: $showPrinter)
-                if !model.objects.isEmpty {
-                    mainAction
-                    moreMenu
-                }
+                modes
             }
-            if !model.objects.isEmpty {
-                ModeSwitch(mode: $model.mode, previewAvailable: model.result != nil)
-                    .transition(.opacity)
+            .frame(minWidth: 1000)
+            // Hochformat und geteilter Bildschirm
+            HStack(spacing: 12) {
+                LayerMark().frame(width: 32, height: 32)
+                modes
+                Spacer(minLength: 0)
+                actions
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .animation(.snappy(duration: 0.3), value: fresh)
         .animation(.snappy(duration: 0.3), value: model.isSlicing)
+    }
+
+    @ViewBuilder private var modes: some View {
+        if !model.objects.isEmpty {
+            ModeSwitch(mode: $model.mode, previewAvailable: model.result != nil).transition(.opacity)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 14) {
+            PrinterChip(model: model, showPrinter: $showPrinter)
+            if !model.objects.isEmpty {
+                mainAction
+                moreMenu
+            }
+        }
     }
 
     /// Immer genau ein nächster Schritt
@@ -543,7 +570,6 @@ extension AppModel {
     static func demo(objects count: Int = 1, change: Bool = false, slice doSlice: Bool = false) -> AppModel {
         let m = AppModel()
         m.settings = .standard(printer: "Bambu Lab X2D")
-        guard count > 0 else { return m }
         m.printerTrays = [
             AMSTray(amsId: 0, slot: 0, colorHex: "#F2F2F2", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 1),
             AMSTray(amsId: 0, slot: 1, colorHex: "#00AE42", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 1),
@@ -551,6 +577,8 @@ extension AppModel {
             AMSTray(amsId: 0, slot: 3, colorHex: "#FFC72C", type: "PLA", trayInfoIdx: "GFA01", subBrand: "PLA Matte", extruder: 1),
             AMSTray(amsId: 128, slot: 0, colorHex: "#C52C18", type: "PLA", trayInfoIdx: "GFA00", subBrand: "PLA Basic", extruder: 0)
         ]
+        m.syncWithTrays()
+        guard count > 0 else { return m }
         Task {
             for _ in 0..<count { await m.loadSample() }
             m.paint(.tray(m.printerTrays[1]), targets: m.objects)
