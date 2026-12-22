@@ -12,6 +12,8 @@ public final class ThreeMFFile: @unchecked Sendable {
 
     private let ptr: OpaquePointer
     public let entries: [Entry]
+    /// Stand eines von Lamina gesicherten Projekts; nil bei allen anderen 3MF-Dateien
+    public let project: LaminaProject?
 
     public init(data: Data) throws {
         let capacity = 256
@@ -26,6 +28,24 @@ public final class ThreeMFFile: @unchecked Sendable {
         }
         ptr = p
         let count = Int(sl_3mf_object_count(p))
+        if let text = sl_3mf_project(p) {
+            do {
+                let found = try JSONDecoder().decode(LaminaProject.self, from: Data(String(cString: text).utf8))
+                guard found.version <= LaminaProject.currentVersion else {
+                    throw SlicerError.load("Das Projekt stammt aus einer neueren Version von Lamina. Bitte die App aktualisieren.")
+                }
+                guard found.objects.allSatisfy({ (0..<count).contains($0.mesh) }) else {
+                    throw SlicerError.load("Das Projekt ist unvollständig.")
+                }
+                project = found
+            } catch {
+                sl_3mf_destroy(p)
+                if error is SlicerError { throw error }
+                throw SlicerError.load("Das Lamina-Projekt konnte nicht gelesen werden.")
+            }
+        } else {
+            project = nil
+        }
         entries = (0..<count).map { i in
             Entry(id: i,
                   name: String(cString: sl_3mf_object_name(p, Int32(i))),

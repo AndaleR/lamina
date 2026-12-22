@@ -534,6 +534,8 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     struct LayerLines: Sendable {
         var points: [SIMD3<Float>] = []
         var colors: [SIMD4<Float>] = []
+        /// Bahnbreite je Segment
+        var widths: [Float] = []
         // Strang-Darstellung (leer = Linien)
         var vertices: [SIMD3<Float>] = []
         var normals: [SIMD3<Float>] = []
@@ -564,6 +566,9 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         case .primeTower: return SIMD4(0.45, 0.62, 0.68, 1)
         case .overhang: return SIMD4(0.10, 0.62, 1.0, 1)
         case .bridge: return SIMD4(0.20, 0.86, 0.92, 1)
+        case .gapFill: return SIMD4(0.98, 0.95, 0.55, 1)
+        case .topSurface: return SIMD4(0.98, 0.42, 0.62, 1)
+        case .ironing: return SIMD4(1.0, 0.72, 0.80, 1)
         }
     }
 
@@ -576,6 +581,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             let c = filamentColors.flatMap { $0.indices.contains(path.filament) ? $0[path.filament] : nil } ?? strandColor(color(for: path.kind))
             let pts = path.points
             guard pts.count >= 2 else { continue }
+            let before = out.points.count
             for k in 1..<pts.count {
                 out.points.append(SIMD3(pts[k - 1].x, pts[k - 1].y, z))
                 out.points.append(SIMD3(pts[k].x, pts[k].y, z))
@@ -585,20 +591,22 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
                 out.points.append(SIMD3(l.x, l.y, z)); out.points.append(SIMD3(f.x, f.y, z))
                 out.colors.append(c); out.colors.append(c)
             }
+            if let w = ribbonWidth {
+                out.widths.append(contentsOf: repeatElement(path.width > 0 ? path.width : w, count: (out.points.count - before) / 2))
+            }
         }
-        if let w = ribbonWidth { buildRibbons(&out, width: w, height: ribbonHeight) }
+        if ribbonWidth != nil { buildRibbons(&out, height: ribbonHeight) }
         return out
     }
 
     /// Jedes Segment als Strang mit gewölbtem Querschnitt (Seite, Schulter, Oberseite),
     /// damit Schichten plastisch und undurchsichtig wirken
-    nonisolated static func buildRibbons(_ out: inout LayerLines, width: Float, height: Float) {
+    nonisolated static func buildRibbons(_ out: inout LayerLines, height: Float) {
         let n = out.points.count / 2
         out.vertices.reserveCapacity(n * 4)
         out.normals.reserveCapacity(n * 4)
         out.vertexColors.reserveCapacity(n * 4)
         out.indices.reserveCapacity(n * 18)
-        let hw = width * 0.48
         let up = SIMD3<Float>(0, 0, 1)
         for i in 0..<n {
             let a = out.points[2 * i], b = out.points[2 * i + 1]
@@ -607,6 +615,7 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             if len < 1e-4 { continue }
             d /= len
             let side = SIMD3(-d.y, d.x, 0)          // links
+            let hw = out.widths[i] * 0.48
             let c = out.colors[2 * i]
             // Querschnitt: links Mitte, links oben, rechts oben, rechts Mitte
             let offs: [(Float, Float)] = [(-hw, -height * 0.5), (-hw * 0.55, 0), (hw * 0.55, 0), (hw, -height * 0.5)]

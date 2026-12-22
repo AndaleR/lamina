@@ -473,13 +473,20 @@ final class AppModel {
 
     /// Wartende 3MF-Auswahl (zeigt das Auswahlblatt)
     var pending3MF: Pending3MF?
+    /// Geöffnetes Projekt, solange noch etwas auf der Platte liegt
+    var pendingProject: PendingProject?
+    /// Name des gesicherten oder geöffneten Projekts
+    var projectName: String?
 
     private func open3MF(name: String, data: Data) async {
         do {
             let file = try await Task.detached(priority: .userInitiated) {
                 try ThreeMFFile(data: data)
             }.value
-            if file.entries.count == 1 {
+            if file.project != nil {
+                let p = PendingProject(file: file, fileName: name)
+                if objects.isEmpty { await openProject(p) } else { pendingProject = p }
+            } else if file.entries.count == 1 {
                 await add3MFObjects(file: file, indices: [0], fileName: name)
             } else {
                 // Standard: Objekte der ersten Platte
@@ -550,7 +557,7 @@ final class AppModel {
     }
 
     /// „Kugel“, „Kugel 2“, „Kugel 3“ …
-    private func freeName(_ wanted: String) -> String {
+    func freeName(_ wanted: String) -> String {
         var base = wanted
         if let r = wanted.range(of: " [0-9]+$", options: .regularExpression), objects.contains(where: { $0.name == wanted }) {
             base = String(wanted[..<r.lowerBound])
@@ -584,6 +591,7 @@ final class AppModel {
         selectedID = nil
         colorChanges = []
         settings.extraFilaments = []
+        projectName = nil
         result = nil
         resultIsStale = false
         mode = .prepare
@@ -712,8 +720,7 @@ final class AppModel {
     // MARK: Export
 
     var exportName: String {
-        let base = objects.count == 1 ? objects[0].name : "Druckplatte"
-        return "\(base)_\(settings.filamentType.replacingOccurrences(of: "/", with: "-"))"
+        return "\(projectFileName)_\(settings.filamentType.replacingOccurrences(of: "/", with: "-"))"
     }
 
     // MARK: Speicherung

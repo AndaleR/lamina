@@ -16,13 +16,14 @@ public struct SliceObject: Sendable {
 }
 
 public enum PathKind: Int, CaseIterable, Sendable {
-    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower, overhang, bridge
+    case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower, overhang, bridge,
+         gapFill, topSurface, ironing
 
     public var title: String {
         switch self {
         case .outerWall: return "Außenwand"
         case .innerWall: return "Innenwand"
-        case .solidInfill: return "Top/Bottom"
+        case .solidInfill: return "Massive Fläche"
         case .sparseInfill: return "Infill"
         case .support: return "Stütze"
         case .supportInterface: return "Stützen-Kontakt"
@@ -30,6 +31,9 @@ public enum PathKind: Int, CaseIterable, Sendable {
         case .primeTower: return "Reinigungsturm"
         case .overhang: return "Überhang"
         case .bridge: return "Brücke"
+        case .gapFill: return "Lückenfüllung"
+        case .topSurface: return "Oberseite"
+        case .ironing: return "Bügeln"
         }
     }
 }
@@ -40,6 +44,8 @@ public struct PreviewPath: Sendable {
     public let closed: Bool
     /// Position in FilamentPlan.used
     public let filament: Int
+    /// Bahnbreite in mm
+    public let width: Float
     public let points: [SIMD2<Float>]
 }
 
@@ -210,7 +216,7 @@ public final class SliceResult: @unchecked Sendable {
                 p.append(SIMD2(pts[(first + k) * 2], pts[(first + k) * 2 + 1]))
             }
             result.append(PreviewPath(kind: PathKind(rawValue: Int(pi.type)) ?? .innerWall,
-                                      closed: pi.closed != 0, filament: Int(pi.filament), points: p))
+                                      closed: pi.closed != 0, filament: Int(pi.filament), width: pi.width, points: p))
         }
         return result
     }

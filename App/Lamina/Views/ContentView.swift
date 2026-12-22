@@ -72,6 +72,15 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showPrinter) { PrinterSheet(model: model) }
         .sheet(item: $model.pending3MF) { _ in ThreeMFPicker(model: model) }
+        .alert("Projekt „\(model.pendingProject?.fileName ?? "")“ öffnen?",
+               isPresented: Binding(get: { model.pendingProject != nil }, set: { if !$0 { model.pendingProject = nil } }),
+               presenting: model.pendingProject) { p in
+            Button("Platte ersetzen") { Task { await model.openProject(p) } }
+            Button("Objekte dazulegen") { Task { await model.addProjectObjects(p) } }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { _ in
+            Text("Auf der Platte liegt schon etwas. „Platte ersetzen“ übernimmt auch die Einstellungen und Farben des Projekts.")
+        }
         .alert("Hinweis", isPresented: Binding(get: { model.alertMessage != nil },
                                                set: { if !$0 { model.alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -159,6 +168,7 @@ private struct TopBar: View {
     @Binding var showPrinter: Bool
     @Binding var importing: Bool
     let watch: () -> Void
+    @State private var project: ProjectDocument?
 
     private var fresh: Bool { model.result != nil && !model.resultIsStale }
 
@@ -186,6 +196,13 @@ private struct TopBar: View {
         .padding(.vertical, 10)
         .animation(.snappy(duration: 0.3), value: fresh)
         .animation(.snappy(duration: 0.3), value: model.isSlicing)
+        .fileExporter(isPresented: Binding(get: { project != nil }, set: { if !$0 { project = nil } }),
+                      document: project, contentType: .threeMF, defaultFilename: model.projectFileName) { [data = project?.data] res in
+            switch res {
+            case .success(let url): if let data { model.projectSaved(name: url.lastPathComponent, data: data) }
+            case .failure(let e): model.alertMessage = e.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder private var modes: some View {
@@ -262,7 +279,10 @@ private struct TopBar: View {
 
     private var moreMenu: some View {
         Menu {
-            Button { importing = true } label: { Label("Modell hinzufügen", systemImage: "plus") }
+            Button { importing = true } label: { Label("Hinzufügen oder öffnen", systemImage: "plus") }
+            Button { Task { if let d = await model.makeProject() { project = ProjectDocument(data: d) } } } label: {
+                Label("Projekt sichern", systemImage: "square.and.arrow.down")
+            }
             if fresh {
                 Button { exporting = true } label: { Label("G-Code sichern", systemImage: "square.and.arrow.up") }
                 Button { model.slice() } label: { Label("Neu slicen", systemImage: "arrow.clockwise") }

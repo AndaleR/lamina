@@ -10,6 +10,10 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 - Mehrere Objekte: verschieben (Zahlen oder Finger), drehen, skalieren, duplizieren, automatisch anordnen
 - Slicen auf allen CPU-Kernen, Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim, Rückzug mit Wischen und Z-Hop
 - Brücken und Überhänge mit eigener Richtung, Geschwindigkeit und Kühlung nach Profil, Elefantenfuß-Ausgleich
+- Dünne Wände und schmale Lücken mit angepasster Bahnbreite, wählbare Nahtposition, Lochausgleich
+- Gleichmäßige Oberseiten, auf Wunsch gebügelt
+- Gerade Stützen oder Baumstützen
+- Projekte sichern und öffnen (3MF, die Objekte lesen auch andere Slicer)
 - Rückgängig/Wiederholen, Fläche antippen und auflegen
 - **Alle Bambu-Lab-Drucker** (A1 mini, A1, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2S, H2D,
   H2D Pro, H2C, H3C) mit 0,2/0,4/0,6/0,8-mm-Düsen
@@ -62,11 +66,13 @@ python3 Tools/gen_bambu_profiles.py <BambuStudio>/resources/profiles/BBL \
 SlicerCore/                    Swift-Package
   Sources/SlicerEngine/        C++-Kern + C-Schnittstelle (include/slicer_engine.h)
     slicing.cpp                Mesh-Indizierung, Schnitt mit Z-Ebenen
+    medial.cpp                 Mittellinien für dünne Stellen
+    tree.cpp                   Baumstützen
     regions.cpp                Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim
     gcode.cpp                  G-Code, Zeitschätzung, Lüfter, Wischen, Druckervorlagen
     templ.cpp                  Auswertung der Bambu-Studio-Vorlagen
     package.cpp                .gcode.3mf (ZIP, MD5, Metadaten)
-    threemf.cpp                3MF-Import
+    threemf.cpp                3MF-Import und Projekte
   Sources/BambuLAN/            FTPS-Upload und MQTT (Secure Transport)
   Sources/SlicerKit/           Swift-Schicht: Profile, Einstellungen, Slicen, Drucker
 App/Lamina/               SwiftUI-App (Views/Theme.swift: Gestaltung)
@@ -85,5 +91,5 @@ clang++ -std=c++17 -O2 -I Sources/SlicerEngine/include -I Sources/SlicerEngine -
 ## Grenzen
 
 - Mehrfarbdruck: ein Filament pro Objekt oder Farbwechsel ab einer Höhe, über das AMS oder mit beiden Düsen (X2D, H2D); kein Bemalen, nicht für P3C/H3C/H2C
-- Kein Gap-Fill, kein Ironing, keine Baumstützen
+- Kein Bemalen von Stützen und Nähten, keine Einstellungen je Objekt
 - Bambuddy-Warteschlange über die REST-API (statt virtuellem Drucker) ist noch nicht eingebaut

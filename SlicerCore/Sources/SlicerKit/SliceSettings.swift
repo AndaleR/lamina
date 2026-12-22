@@ -17,6 +17,20 @@ public enum InfillPattern: Int, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Wo jede Wandlinie beginnt und endet
+public enum SeamPosition: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case nearest = 0, aligned = 1, rear = 2, random = 3
+    public var id: Int { rawValue }
+    public var title: String {
+        switch self {
+        case .nearest: return "Kürzester Weg"
+        case .aligned: return "Ausgerichtet"
+        case .rear: return "Hinten"
+        case .random: return "Verteilt"
+        }
+    }
+}
+
 /// Alle Einstellungen eines Slice-Vorgangs. Codable für die Speicherung.
 /// Drucker, Prozess und Filament kommen aus den Bambu-Profilen; die Zahlenwerte
 /// darunter sind die (änderbaren) Werte daraus.
@@ -44,6 +58,8 @@ public struct SliceSettings: Codable, Equatable, Sendable {
 
     // Stützen
     public var supportEnabled = false
+    /// Äste, die sich verzweigen, statt gerader Säulen
+    public var supportTree = false
     public var supportBuildplateOnly = false
     public var supportThresholdAngle = 30.0
     public var supportXYDistance = 0.35
@@ -90,6 +106,16 @@ public struct SliceSettings: Codable, Equatable, Sendable {
     public var overhangSlowdown = true
     /// Einrücken der ersten Schicht gegen den „Elefantenfuß“ (mm)
     public var elephantFoot = 0.15
+
+    // Feinheiten
+    /// Dünne Wände und schmale Lücken mit angepasster Bahnbreite drucken
+    public var thinFeatures = true
+    public var seamPosition = SeamPosition.aligned
+    /// Oberseiten nach dem Drucken mit der heißen Düse glätten
+    public var ironing = false
+    public var speedTopSurface = 200.0
+    /// Löcher rundum so viel größer schneiden (mm)
+    public var holeOffset = 0.0
 
     // Beschleunigungen (mm/s², 0 = Standardwert)
     public var accelDefault = 10000.0, accelOuterWall = 5000.0, accelInnerWall = 0.0
@@ -168,6 +194,11 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.endGcodeOverride = d(.endGcodeOverride, s.endGcodeOverride)
         s.bridgeSpeed = d(.bridgeSpeed, s.bridgeSpeed); s.overhangSlowdown = d(.overhangSlowdown, s.overhangSlowdown)
         s.elephantFoot = d(.elephantFoot, s.elephantFoot)
+        s.supportTree = d(.supportTree, s.supportTree); s.thinFeatures = d(.thinFeatures, s.thinFeatures)
+        s.seamPosition = d(.seamPosition, s.seamPosition); s.ironing = d(.ironing, s.ironing)
+        s.speedTopSurface = d(.speedTopSurface, s.speedTopSurface); s.holeOffset = d(.holeOffset, s.holeOffset)
+        // Vor Build 15 gespeichert
+        if !c.contains(.seamPosition), let r = s.resolvedProfile { s.applySurfaceValues(r) }
         // Vor Build 14 gespeichert: Werte aus den gewählten Profilen nachtragen
         if !c.contains(.bridgeSpeed), let r = s.resolvedProfile { s.applySpanValues(r) }
         self = s
@@ -178,6 +209,20 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         applyBridgeSpeed(r)
         overhangSlowdown = (r.process("enable_overhang_speed") ?? "1") != "0"
         elephantFoot = r.processDouble("elefant_foot_compensation") ?? elephantFoot
+    }
+
+    /// Naht, Oberseite und Lochausgleich aus dem Prozessprofil
+    private mutating func applySurfaceValues(_ r: ResolvedProfile) {
+        switch r.process("seam_position") ?? "aligned" {
+        case "nearest": seamPosition = .nearest
+        case "back": seamPosition = .rear
+        case "random": seamPosition = .random
+        default: seamPosition = .aligned
+        }
+        ironing = (r.process("ironing_type") ?? "no ironing") != "no ironing"
+        speedTopSurface = r.processDouble("top_surface_speed") ?? speedSolidInfill
+        // Einen selbst ermittelten Wert nicht mit der 0 der Profile überschreiben
+        if let v = r.processDouble("xy_hole_compensation"), v != 0 { holeOffset = v }
     }
 
     /// Manche Filamente bringen eigene Geschwindigkeiten für Brücken und Überhänge mit
@@ -313,6 +358,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         accelTravel = accel("travel_acceleration", accelTravel)
         accelFirstLayer = accel("initial_layer_acceleration", accelFirstLayer)
         applySpanValues(r)
+        applySurfaceValues(r)
         supportThresholdAngle = r.processDouble("support_threshold_angle").flatMap { $0 > 0 ? $0 : nil } ?? supportThresholdAngle
         supportXYDistance = r.processDouble("support_object_xy_distance") ?? supportXYDistance
         if let z = r.processDouble("support_top_z_distance"), layerHeight > 0 {
@@ -404,7 +450,25 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.bridge_speed = bridgeSpeed
         s.overhang_slowdown = overhangSlowdown ? 1 : 0
         s.elephant_foot = elephantFoot
+        s.thin_features = thinFeatures ? 1 : 0
+        s.seam_position = Int32(seamPosition.rawValue)
+        s.ironing = ironing ? 1 : 0
+        s.speed_top = speedTopSurface
+        s.hole_offset = holeOffset
+        s.support_tree = supportTree ? 1 : 0
         if let r = resolvedProfile {
+            func positive(_ key: String) -> Double? { r.processDouble(key).flatMap { $0 > 0 ? $0 : nil } }
+            if let v = positive("gap_infill_speed") { s.speed_gap = v }
+            if let v = positive("top_surface_acceleration") {
+                let percent = r.process("top_surface_acceleration")?.hasSuffix("%") == true
+                s.accel_top = percent ? accelDefault * v / 100 : min(v, accelDefault > 0 ? accelDefault : v)
+            }
+            if let v = positive("ironing_flow") { s.ironing_flow = v / 100 }
+            if let v = positive("ironing_spacing") { s.ironing_spacing = v }
+            if let v = positive("ironing_speed") { s.ironing_speed = v }
+            if let v = positive("tree_support_branch_diameter") { s.tree_diameter = v }
+            if let v = positive("tree_support_branch_angle") { s.tree_branch_angle = v }
+            if let v = r.processDouble("tree_support_branch_diameter_angle") { s.tree_widening_angle = v }
             let own = Self.filamentRulesSpans(r)
             func speed(_ key: String) -> Double {
                 (own ? r.filamentDouble("filament_" + key) : nil) ?? r.processDouble(key) ?? 0

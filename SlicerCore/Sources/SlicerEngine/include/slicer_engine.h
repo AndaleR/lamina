@@ -170,6 +170,15 @@ const char* sl_3mf_object_name(const sl_3mf* file, int index);
 int sl_3mf_object_plate(const sl_3mf* file, int index);   // 0 = unbekannt
 size_t sl_3mf_object_triangle_count(const sl_3mf* file, int index);
 sl_mesh* sl_3mf_create_mesh(const sl_3mf* file, int index); // mit sl_mesh_destroy freigeben
+// Von Lamina gesichertes Projekt: Inhalt von Metadata/lamina_project.json, sonst NULL.
+// Die Objekte sind dann die unveränderten Netze in der gesicherten Reihenfolge.
+const char* sl_3mf_project(const sl_3mf* file);
+
+// Schreibt ein 3MF. Jedes Netz steht einmal in der Datei, items verweisen darauf (transforms: je 16 Werte, spaltenweise).
+// *out mit sl_free freigeben. Rückgabe 0 = in Ordnung.
+int sl_3mf_write(const sl_mesh* const* meshes, const char* const* names, int mesh_count,
+                 const int32_t* item_meshes, const double* item_transforms, int item_count,
+                 const char* project_json, uint8_t** out, size_t* out_length);
 
 // ---------- ZIP ----------
 // Liest alle Einträge mit der Endung suffix (z. B. ".json"). *out mit sl_free freigeben.

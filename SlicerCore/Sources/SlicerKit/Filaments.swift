@@ -126,6 +126,33 @@ extension SliceSettings {
         return s
     }
 
+    /// Profile, die es auf diesem Gerät nicht gibt (z. B. eigene Filamente aus einem fremden Projekt), ersetzen.
+    /// Gibt Hinweise dazu zurück.
+    public mutating func replaceMissingProfiles() -> [String] {
+        let profiles = BambuProfiles.shared
+        guard let v = printerModelInfo?.variant(nozzle) else { return [] }
+        var notes: [String] = []
+        if !v.processes.contains(processProfile) {
+            notes.append("Die Voreinstellung „\(processTitle)“ gibt es hier nicht, verwendet wird die des Druckers.")
+            applyProcess(v.defaultProcess)
+        }
+        func substitute(_ type: String) -> String {
+            v.filaments.first { BambuProfiles.title($0) == "Generic \(type)" } ?? v.defaultFilament
+        }
+        if !profiles.isFilament(filamentProfile, availableIn: v) {
+            let old = filamentTitle, color = filamentColor
+            applyFilament(substitute(filamentType))
+            filamentColor = color
+            notes.append("Das Filament „\(old)“ gibt es hier nicht, verwendet wird „\(filamentTitle)“.")
+        }
+        for i in extraFilaments.indices where !profiles.isFilament(extraFilaments[i].profile, availableIn: v) {
+            let old = extraFilaments[i].title
+            extraFilaments[i].profile = substitute(filamentType)
+            notes.append("Das Filament „\(old)“ gibt es hier nicht, verwendet wird „\(extraFilaments[i].title)“.")
+        }
+        return notes
+    }
+
     /// Wählt die Düse des Hauptfilaments und übernimmt deren Rückzug und Volumenstrom
     public mutating func selectNozzle(_ index: Int?) {
         let old = resolvedProfile?.extruder
@@ -145,6 +172,7 @@ extension SliceSettings {
         }
         cap(&speedOuterWall, "outer_wall_speed"); cap(&speedInnerWall, "inner_wall_speed")
         cap(&speedSparseInfill, "sparse_infill_speed"); cap(&speedSolidInfill, "internal_solid_infill_speed")
+        cap(&speedTopSurface, "top_surface_speed")
         cap(&speedSupport, "support_speed"); cap(&speedFirstLayer, "initial_layer_speed")
         cap(&accelDefault, "default_acceleration"); cap(&accelOuterWall, "outer_wall_acceleration")
         accelInnerWall = min(accelInnerWall, accelDefault)
