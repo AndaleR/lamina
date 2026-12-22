@@ -24,6 +24,9 @@ const char* typeName(int t) {
         case SL_PATH_PRIME_TOWER: return "Prime tower";
         case SL_PATH_OVERHANG: return "Overhang wall";
         case SL_PATH_BRIDGE: return "Bridge";
+        case SL_PATH_GAP_FILL: return "Gap infill";
+        case SL_PATH_TOP: return "Top surface";
+        case SL_PATH_IRONING: return "Ironing";
         default: return "Custom";
     }
 }
@@ -189,6 +192,10 @@ public:
         const double area = std::max(0.0, w - h) * h + kPi * h * h * 0.25;
         return area / filamentArea_ * s_->flow_ratio;
     }
+    // Bügeln: wie Bambu Studio Düsendurchmesser × Anteil der Schichthöhe
+    double ePerMMIroning(double h) const {
+        return s_->nozzle_diameter * h * s_->ironing_flow / filamentArea_ * s_->flow_ratio;
+    }
     // Runder Strang mit Düsendurchmesser
     double ePerMMRound() const {
         const double d = s_->nozzle_diameter;
@@ -216,6 +223,9 @@ double nominalSpeed(int type, const sl_settings& s) {
         case SL_PATH_SUPPORT_INTERFACE: return s.speed_support * 0.8;
         case SL_PATH_SKIRT_BRIM: return s.speed_first_layer;
         case SL_PATH_PRIME_TOWER: return std::min(90.0, s.speed_inner_wall);
+        case SL_PATH_GAP_FILL: return s.speed_gap > 0 ? s.speed_gap : s.speed_solid_infill;
+        case SL_PATH_TOP: return s.speed_top > 0 ? s.speed_top : s.speed_solid_infill;
+        case SL_PATH_IRONING: return s.ironing_speed > 0 ? s.ironing_speed : 30;
         case SL_PATH_BRIDGE: return s.bridge_speed > 0 ? s.bridge_speed : s.speed_solid_infill;
         default: return s.speed_inner_wall;
     }
@@ -241,6 +251,7 @@ double featureAccel(int type, size_t li, const sl_settings& s) {
         case SL_PATH_OUTER_WALL: return or_(s.accel_outer_wall);
         case SL_PATH_INNER_WALL: return or_(s.accel_inner_wall);
         case SL_PATH_SPARSE_INFILL: return or_(s.accel_sparse_infill);
+        case SL_PATH_TOP: case SL_PATH_IRONING: return or_(s.accel_top);
         default: return s.accel_default;
     }
 }
@@ -600,9 +611,11 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
                 applySlow();
             }
             const sl_settings& s = cur();
-            const double ePerMM = (tp.thick ? em.ePerMMRound() : em.ePerMM(L.w, L.h))
+            const double widest = tp.width.empty() ? L.w : *std::max_element(tp.width.begin(), tp.width.end());
+            const double ePerMM = (tp.type == SL_PATH_IRONING ? em.ePerMMIroning(L.h) : tp.thick ? em.ePerMMRound() : em.ePerMM(L.w, L.h))
                                 * (tp.type == SL_PATH_BRIDGE && s.bridge_flow > 0 ? s.bridge_flow : 1.0);
-            const double area = tp.thick ? kPi * s.nozzle_diameter * s.nozzle_diameter * 0.25 : L.w * L.h;
+            const double area = tp.thick ? kPi * s.nozzle_diameter * s.nozzle_diameter * 0.25 : widest * L.h;
+            const auto eAt = [&](size_t k) { return tp.width.empty() ? ePerMM : em.ePerMM(tp.width[k], L.h); };
             const double volCap = s.max_volumetric_speed > 0 ? s.max_volumetric_speed / area : 1e9;
             double speed = (li == 0) ? std::min(s.speed_first_layer, nominalSpeed(tp.type, s))
                                      : nominalSpeed(tp.type, s);
@@ -620,7 +633,7 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
             speed = slowed(full);
             if (tp.type != lastType) {
                 em.line(std::string("; FEATURE: ") + typeName(tp.type));
-                em.line("; LINE_WIDTH: " + formatNumber(tp.thick ? s.nozzle_diameter : L.w));
+                em.line("; LINE_WIDTH: " + formatNumber(tp.thick ? s.nozzle_diameter : tp.width.empty() ? L.w : tp.width.front()));
                 lastType = tp.type;
             }
             // Lüfter: Brücken und Wände ab dem eingestellten Überstand stärker kühlen
@@ -646,14 +659,14 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
                     }
                     applyFan(exposed(k));
                     const Point64& p = tp.pts[(k + 1) % n];
-                    em.extrudeTo(toMM(p.x), toMM(p.y), ePerMM, slowed(overhangSpeed(g, full, s)));
+                    em.extrudeTo(toMM(p.x), toMM(p.y), eAt(k), slowed(overhangSpeed(g, full, s)));
                 }
                 continue;
             }
             for (size_t k = 1; k < tp.pts.size(); ++k)
-                em.extrudeTo(toMM(tp.pts[k].x), toMM(tp.pts[k].y), ePerMM, speed);
+                em.extrudeTo(toMM(tp.pts[k].x), toMM(tp.pts[k].y), eAt(k - 1), speed);
             if (tp.closed)
-                em.extrudeTo(toMM(tp.pts[0].x), toMM(tp.pts[0].y), ePerMM, speed);
+                em.extrudeTo(toMM(tp.pts[0].x), toMM(tp.pts[0].y), eAt(tp.pts.size() - 1), speed);
         }
         elapsed += em.time - tStart;
     }

@@ -26,7 +26,10 @@ enum {
     SL_PATH_PRIME_TOWER = 7,
     SL_PATH_OVERHANG = 8,       // Wandstück, das weit übersteht (nur in der Vorschau)
     SL_PATH_BRIDGE = 9,         // Brücke, auch die erste geschlossene Schicht über dem Infill
-    SL_PATH_TYPE_COUNT = 10
+    SL_PATH_GAP_FILL = 10,      // schmale Lücken zwischen Bahnen
+    SL_PATH_TOP = 11,           // sichtbare Oberseite
+    SL_PATH_IRONING = 12,
+    SL_PATH_TYPE_COUNT = 13
 };
 
 enum {
@@ -38,6 +41,8 @@ enum {
     SL_INFILL_CUBIC = 5,
     SL_INFILL_CONCENTRIC = 6
 };
+
+enum { SL_SEAM_NEAREST = 0, SL_SEAM_ALIGNED = 1, SL_SEAM_REAR = 2, SL_SEAM_RANDOM = 3 };
 
 enum {
     SL_RUN_OK = 0,
@@ -110,6 +115,24 @@ typedef struct sl_settings {
     double overhang_fan_threshold;   // Überstand (0…1), ab dem dieser Lüfterwert gilt
     double elephant_foot;            // mm, um die die erste Schicht eingerückt wird
 
+    // Feinheiten
+    int thin_features;               // dünne Wände und schmale Lücken mit angepasster Bahnbreite füllen
+    double speed_gap;                // mm/s
+    int seam_position;               // SL_SEAM_*
+    double speed_top;                // sichtbare Oberseiten, 0 = wie massive Flächen
+    double accel_top;                // mm/s², 0 = Standardwert
+    int ironing;                     // Oberseiten bügeln
+    double ironing_flow;             // Anteil 0…1
+    double ironing_spacing;          // mm
+    double ironing_speed;            // mm/s
+    double hole_offset;              // mm, um die Löcher rundum vergrößert werden
+
+    // Baumstützen
+    int support_tree;                // statt gerader Stützen
+    double tree_diameter;            // mm, Ast unter der Spitze
+    double tree_branch_angle;        // Grad, größte Neigung der Äste
+    double tree_widening_angle;      // Grad, um die Äste nach unten dicker werden
+
     // Kennungen für Bambu-Drucker (leer lassen für generische Drucker)
     char filament_type[16];        // z. B. "PLA"
     char printer_model[48];        // z. B. "Bambu Lab X2D"
@@ -122,6 +145,7 @@ typedef struct sl_path_info {
     int32_t type;           // SL_PATH_*
     int32_t closed;
     int32_t filament;       // 0-basiert
+    float width;            // Bahnbreite in mm
 } sl_path_info;
 
 void sl_settings_default(sl_settings* settings);

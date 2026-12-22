@@ -1,5 +1,6 @@
 // Lamina – Wände, Infill, Top/Bottom, Stützen, Skirt/Brim, Reihenfolge
 #include "engine.hpp"
+#include "region_index.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -19,8 +20,6 @@ Paths64 opening(const Paths64& p, double r) {
     if (p.empty() || r <= 0) return p;
     return offset(offset(p, -r), r);
 }
-
-namespace {
 
 std::vector<Paths64> splitIslands(const Paths64& p) {
     std::vector<Paths64> out;
@@ -45,6 +44,8 @@ std::vector<Paths64> splitIslands(const Paths64& p) {
     walk(tree);
     return out;
 }
+
+namespace {
 
 bool insideRegion(const Point64& pt, const Paths64& region) {
     int inside = 0;
@@ -304,87 +305,6 @@ Paths64 intersectAll(const std::vector<Layer>& layers, long from, long to) {
 
 // ---------------------------------------------------------------- Brücken und Überhänge
 
-// Schnelle Abfragen an eine Fläche: innen oder außen, Abstand zum Rand (bis 1 mm)
-class RegionIndex {
-public:
-    explicit RegionIndex(const Paths64& region) {
-        size_t total = 0;
-        for (const auto& p : region) total += p.size();
-        if (!total) return;
-        const Rect64 b = GetBounds(region);
-        x0_ = b.left; y0_ = b.top;
-        nx_ = static_cast<size_t>((b.right - b.left) / CELL) + 1;
-        ny_ = static_cast<size_t>((b.bottom - b.top) / CELL) + 1;
-        edges_.reserve(total);
-        rows_.resize(ny_);
-        cells_.resize(nx_ * ny_);
-        for (const auto& p : region)
-            for (size_t i = 0; i < p.size(); ++i) {
-                const Point64 &a = p[i], &c = p[(i + 1) % p.size()];
-                if (a == c) continue;
-                const uint32_t id = static_cast<uint32_t>(edges_.size());
-                edges_.push_back({a, c});
-                const size_t r0 = row(std::min(a.y, c.y)), r1 = row(std::max(a.y, c.y));
-                const size_t c0 = col(std::min(a.x, c.x)), c1 = col(std::max(a.x, c.x));
-                for (size_t r = r0; r <= r1; ++r) {
-                    rows_[r].push_back(id);
-                    for (size_t q = c0; q <= c1; ++q) {
-                        // lange schräge Kanten nur in die Zellen legen, die sie wirklich berühren
-                        if (r1 > r0 && c1 > c0 && c1 - c0 + r1 - r0 > 4 && cellDistance(edges_.back(), q, r) > CELL) continue;
-                        cells_[r * nx_ + q].push_back(id);
-                    }
-                }
-            }
-    }
-    bool inside(const Point64& p) const {
-        if (edges_.empty() || p.y < y0_ || p.y >= y0_ + static_cast<int64_t>(ny_) * CELL) return false;
-        bool in = false;
-        for (const uint32_t id : rows_[row(p.y)]) {
-            const auto& e = edges_[id];
-            if ((e.a.y > p.y) == (e.b.y > p.y)) continue;
-            const double x = static_cast<double>(e.a.x) + static_cast<double>(p.y - e.a.y)
-                           * static_cast<double>(e.b.x - e.a.x) / static_cast<double>(e.b.y - e.a.y);
-            if (x > static_cast<double>(p.x)) in = !in;
-        }
-        return in;
-    }
-    // Abstand zum Rand in mm, höchstens 1
-    double distance(const Point64& p) const {
-        double best = static_cast<double>(CELL) * static_cast<double>(CELL);
-        if (edges_.empty()) return 1.0;
-        const int64_t cx = floorDiv(p.x - x0_), cy = floorDiv(p.y - y0_);
-        for (int64_t r = cy - 1; r <= cy + 1; ++r)
-            for (int64_t q = cx - 1; q <= cx + 1; ++q) {
-                if (r < 0 || q < 0 || r >= static_cast<int64_t>(ny_) || q >= static_cast<int64_t>(nx_)) continue;
-                for (const uint32_t id : cells_[static_cast<size_t>(r) * nx_ + static_cast<size_t>(q)])
-                    best = std::min(best, edgeSqr(edges_[id], static_cast<double>(p.x), static_cast<double>(p.y)));
-            }
-        return std::sqrt(best) / SCALE;
-    }
-
-private:
-    static constexpr int64_t CELL = 1000; // 1 mm
-    struct Edge { Point64 a, b; };
-    static int64_t floorDiv(int64_t v) { return v >= 0 ? v / CELL : -((-v + CELL - 1) / CELL); }
-    size_t row(int64_t y) const { return std::min(ny_ - 1, static_cast<size_t>((y - y0_) / CELL)); }
-    size_t col(int64_t x) const { return std::min(nx_ - 1, static_cast<size_t>((x - x0_) / CELL)); }
-    static double edgeSqr(const Edge& e, double px, double py) {
-        const double ax = static_cast<double>(e.a.x), ay = static_cast<double>(e.a.y);
-        const double dx = static_cast<double>(e.b.x) - ax, dy = static_cast<double>(e.b.y) - ay;
-        const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
-        const double ex = ax + t * dx - px, ey = ay + t * dy - py;
-        return ex * ex + ey * ey;
-    }
-    double cellDistance(const Edge& e, size_t q, size_t r) const {
-        return std::sqrt(edgeSqr(e, static_cast<double>(x0_) + (static_cast<double>(q) + 0.5) * CELL,
-                                 static_cast<double>(y0_) + (static_cast<double>(r) + 0.5) * CELL));
-    }
-    int64_t x0_ = 0, y0_ = 0;
-    size_t nx_ = 0, ny_ = 0;
-    std::vector<Edge> edges_;
-    std::vector<std::vector<uint32_t>> rows_, cells_;
-};
-
 // Überstand der Wände über die Schicht darunter bestimmen; Strecken werden dabei bei Bedarf geteilt
 void gradeWalls(std::vector<ToolPath>& paths, size_t first, const RegionIndex& below, double w) {
     const double step = 0.3 * SCALE;
@@ -403,6 +323,7 @@ void gradeWalls(std::vector<ToolPath>& paths, size_t first, const RegionIndex& b
         };
         Path64 pts;
         std::vector<uint8_t> grade;
+        std::vector<float> width;
         bool any = false;
         for (size_t k = 0; k < (tp.closed ? n : n - 1); ++k) {
             const Point64 a = tp.pts[k], b = tp.pts[(k + 1) % n];
@@ -415,6 +336,7 @@ void gradeWalls(std::vector<ToolPath>& paths, size_t first, const RegionIndex& b
                 if (g != last) {
                     pts.push_back(q == 0 ? a : Point64(a.x + std::llround(dx * q / parts), a.y + std::llround(dy * q / parts)));
                     grade.push_back(g);
+                    if (!tp.width.empty()) width.push_back(tp.width[k]);
                     last = g;
                 }
                 any = any || g;
@@ -424,6 +346,7 @@ void gradeWalls(std::vector<ToolPath>& paths, size_t first, const RegionIndex& b
         if (!tp.closed) { pts.push_back(tp.pts.back()); grade.push_back(0); }
         tp.pts = std::move(pts);
         tp.grade = std::move(grade);
+        tp.width = std::move(width);
         // Freie Strecken, die gerade von einem Halt zum nächsten laufen, sind Brücken
         const size_t m = tp.pts.size(), segs = tp.closed ? m : m - 1;
         size_t s0 = 0;
@@ -489,6 +412,114 @@ double angleOverInfill(const sl_settings& s, size_t li) {
     }
 }
 
+// Parallele Bahnen streng der Reihe nach von einer Seite zur anderen: ergibt gleichmäßig glänzende Flächen
+void monotonicLines(Paths64 lines, double angleDeg, double spacing, int type, double connectMM, const Paths64& region,
+                    Point64& pos, std::vector<ToolPath>& out) {
+    if (lines.empty()) return;
+    const double a = -angleDeg * kPi / 180.0, c = std::cos(a), s = std::sin(a);
+    struct Row { double v, u0, u1; Path64 p; std::vector<size_t> below, above; bool done = false; };
+    std::vector<Row> rows;
+    for (auto& l : lines) {
+        const Point64 p = rotatePt(l.front(), c, s), q = rotatePt(l.back(), c, s);
+        Row r;
+        r.v = static_cast<double>(p.y + q.y) * 0.5;
+        r.u0 = static_cast<double>(std::min(p.x, q.x));
+        r.u1 = static_cast<double>(std::max(p.x, q.x));
+        r.p = std::move(l);
+        if (p.x > q.x) std::reverse(r.p.begin(), r.p.end());
+        rows.push_back(std::move(r));
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.v != y.v ? x.v < y.v : x.u0 < y.u0; });
+    const double sp = spacing * SCALE;
+    for (size_t i = 0; i < rows.size(); ++i)
+        for (size_t j = i + 1; j < rows.size() && rows[j].v - rows[i].v < sp * 1.5; ++j) {
+            if (rows[j].v - rows[i].v < sp * 0.5) continue; // gleiche Zeile
+            if (rows[j].u0 <= rows[i].u1 && rows[i].u0 <= rows[j].u1) { rows[i].above.push_back(j); rows[j].below.push_back(i); }
+        }
+    auto ready = [&](size_t i) {
+        if (rows[i].done) return false;
+        for (size_t b : rows[i].below) if (!rows[b].done) return false;
+        return true;
+    };
+    ToolPath cur;
+    cur.type = type;
+    auto flush = [&] {
+        if (!cur.pts.empty()) out.push_back(std::move(cur));
+        cur = ToolPath();
+        cur.type = type;
+    };
+    for (size_t left = rows.size(); left > 0;) {
+        size_t at = rows.size();
+        double best = std::numeric_limits<double>::max();
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (!ready(i)) continue;
+            const double d = std::min(DistanceSqr(pos, rows[i].p.front()), DistanceSqr(pos, rows[i].p.back()));
+            if (d < best) { best = d; at = i; }
+        }
+        if (at == rows.size()) break;
+        flush();
+        while (at < rows.size()) {
+            Path64& l = rows[at].p;
+            if (DistanceSqr(pos, l.back()) < DistanceSqr(pos, l.front())) std::reverse(l.begin(), l.end());
+            if (!cur.pts.empty()) {
+                const Point64 mid((cur.pts.back().x + l.front().x) / 2, (cur.pts.back().y + l.front().y) / 2);
+                if (Distance(cur.pts.back(), l.front()) > connectMM * SCALE || !insideRegion(mid, region)) flush();
+            }
+            cur.pts.insert(cur.pts.end(), l.begin(), l.end());
+            pos = l.back();
+            rows[at].done = true;
+            --left;
+            size_t next = rows.size();
+            best = std::numeric_limits<double>::max();
+            for (size_t n : rows[at].above) {
+                if (!ready(n)) continue;
+                const double d = std::min(DistanceSqr(pos, rows[n].p.front()), DistanceSqr(pos, rows[n].p.back()));
+                if (d < best) { best = d; next = n; }
+            }
+            at = next;
+        }
+    }
+    flush();
+}
+
+double lengthOf(const ThinLine& l) {
+    double d = l.closed ? Distance(l.pts.back(), l.pts.front()) : 0;
+    for (size_t k = 1; k < l.pts.size(); ++k) d += Distance(l.pts[k - 1], l.pts[k]);
+    return d / SCALE;
+}
+
+ToolPath thinPath(const ThinLine& l, int type, double minW, double maxW) {
+    ToolPath tp;
+    tp.type = type;
+    tp.closed = l.closed;
+    tp.pts = l.pts;
+    const size_t n = l.pts.size();
+    for (size_t k = 0; k < (l.closed ? n : n - 1); ++k)
+        tp.width.push_back(static_cast<float>(std::clamp((l.w[k] + l.w[(k + 1) % n]) * 0.5, minW, maxW)));
+    return tp;
+}
+
+// Nächstliegende Linie zuerst, bei Bedarf umgedreht
+void orderThin(std::vector<ToolPath> lines, Point64& pos, std::vector<ToolPath>& out) {
+    std::vector<bool> used(lines.size(), false);
+    for (size_t n = 0; n < lines.size(); ++n) {
+        size_t bi = 0;
+        double best = std::numeric_limits<double>::max();
+        bool flip = false;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (used[i]) continue;
+            const double a = DistanceSqr(pos, lines[i].pts.front());
+            const double b = lines[i].closed ? a : DistanceSqr(pos, lines[i].pts.back());
+            if (std::min(a, b) < best) { best = std::min(a, b); bi = i; flip = b < a; }
+        }
+        used[bi] = true;
+        ToolPath& l = lines[bi];
+        if (flip) { std::reverse(l.pts.begin(), l.pts.end()); std::reverse(l.width.begin(), l.width.end()); }
+        pos = l.closed ? l.pts.front() : l.pts.back();
+        out.push_back(std::move(l));
+    }
+}
+
 // Erste Schicht um c einrücken, ohne dünne Stege zu verlieren
 Paths64 elephantFoot(const Paths64& slice, double c, double w) {
     if (c <= 0) return slice;
@@ -525,6 +556,10 @@ void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
     }, cancel);
     if (cancel) return;
     progress(0.3);
+    if (s.support_tree) {
+        growTrees(layers, s, cancel, [&](double f) { progress(0.3 + 0.7 * f); });
+        return;
+    }
 
     // Sperrbereich: Modell in dieser Schicht und g Schichten darunter (Abstand nach unten)
     std::vector<Paths64> block(L);
@@ -611,7 +646,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
     if (li == 0 && (parts & PART_BASE)) {
         Paths64 outer;
         for (const auto& isl : splitIslands(slice)) outer.push_back(isl.front());
-        Paths64 base = Union(outer, L.support, FillRule::NonZero);
+        Paths64 base = Union(Union(outer, L.support, FillRule::NonZero), L.tree, FillRule::NonZero);
         if (s.skirt_loops > 0 && !base.empty()) {
             Paths64 loops;
             const double d0 = std::max(0.0, s.brim_width) + std::max(0.5, s.skirt_distance) + w * 0.5;
@@ -638,6 +673,20 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             orderLines(fillLines(region, 0, sp), SL_PATH_SUPPORT, sp * 1.6, region, pos, out);
         }
     }
+    if (!L.tree.empty() && (parts & PART_BASE)) {
+        // Äste: ein bis zwei Ringe, innen hohl; die erste Schicht voll für die Haftung
+        for (const auto& t : splitIslands(L.tree)) {
+            const Paths64 outer = offset(t, -w * 0.5);
+            Paths64 inner = offset(t, -w * 1.45);
+            inner.erase(std::remove_if(inner.begin(), inner.end(), [](const Path64& p) { return Area(p) > 0 && Area(p) < 0.25 * SCALE * SCALE; }), inner.end());
+            if (!inner.empty()) orderLoops(SimplifyPaths(inner, 0.05 * SCALE), SL_PATH_SUPPORT, false, pos, out);
+            orderLoops(SimplifyPaths(outer.empty() ? offset(t, -w * 0.25) : outer, 0.04 * SCALE), SL_PATH_SUPPORT, false, pos, out);
+            if (li == 0) {
+                const Paths64 core = offset(t, -w * 2.2);
+                orderLines(fillLines(core, 45, w * 1.1), SL_PATH_SUPPORT, w * 3, core, pos, out);
+            }
+        }
+    }
     if (!L.supportIface.empty() && (parts & PART_BASE)) {
         orderLines(fillLines(L.supportIface, 90, w * 1.2), SL_PATH_SUPPORT_INTERFACE, w * 3,
                    L.supportIface, pos, out);
@@ -662,6 +711,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
     // --- Inseln
     std::vector<Paths64> islands = splitIslands(slice);
     std::vector<bool> done(islands.size(), false);
+    std::vector<Paths64> toIron;
     for (size_t cnt = 0; cnt < islands.size(); ++cnt) {
         // nächste Insel
         double best = std::numeric_limits<double>::max();
@@ -679,11 +729,65 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         // Linienabstand nebeneinanderliegender Bahnen (Slic3r-Modell): Bahnen mit
         // gerundeten Flanken überlappen um h·(1−π/4), sonst bleiben Rillen
         const double sp = w - L.h * (1.0 - kPi / 4.0);
+        // Dünne Stellen bekommen eine einzelne Bahn in der passenden Breite, der Rest normale Wände
+        std::vector<ToolPath> thin;
+        Paths64 body = island;
+        if (s.thin_features) {
+            const double limit = 1.6 * w, least = 0.85 * s.nozzle_diameter;
+            const Paths64 core = opening(island, limit * 0.5);
+            const Paths64 slim = opening(core.empty() ? island : Difference(island, offset(core, 0.02), FillRule::NonZero), 0.06);
+            if (!slim.empty()) {
+                const RegionIndex coreIndex(core);
+                Paths64 used;
+                for (const auto& part : splitIslands(slim)) {
+                    auto lines = medialLines(part, 0.25 * s.nozzle_diameter, limit * 1.15);
+                    double total = 0;
+                    for (const auto& l : lines) total += lengthOf(l);
+                    if (lines.empty() || (!core.empty() && total < 1.5 * w)) continue; // nur eine Ecke
+                    for (auto& l : lines) {
+                        if (!l.closed) {
+                            for (int side = 0; side < 2; ++side) {
+                                Point64& end = side ? l.pts.back() : l.pts.front();
+                                const Point64 from = side ? l.pts[l.pts.size() - 2] : l.pts[1];
+                                const double we = side ? l.w.back() : l.w.front();
+                                double dx = static_cast<double>(end.x - from.x), dy = static_cast<double>(end.y - from.y);
+                                const double len = std::hypot(dx, dy);
+                                if (len < 1) { if (side == 0) end.x -= toI(0.1); else end.x += toI(0.1); continue; } // Punkt
+                                dx /= len; dy /= len;
+                                const double probe = (we * 0.5 + 0.15) * SCALE;
+                                if (coreIndex.inside(Point64(end.x + std::llround(dx * probe), end.y + std::llround(dy * probe)))) {
+                                    // an die Wände des dicken Teils anschließen
+                                    const double e = (we * 0.5 + w * 0.4) * SCALE;
+                                    end.x += std::llround(dx * e);
+                                    end.y += std::llround(dy * e);
+                                }
+                            }
+                        }
+                        thin.push_back(thinPath(l, SL_PATH_OUTER_WALL, least, limit));
+                    }
+                    used.insert(used.end(), part.begin(), part.end());
+                }
+                if (!used.empty()) body = core.empty() ? Paths64{} : opening(Difference(island, used, FillRule::NonZero), 0.05);
+            }
+        }
         std::vector<Paths64> walls;
-        for (int k = 0; k < std::max(1, s.wall_count); ++k) {
-            Paths64 loop = offset(island, -(w * 0.5 + k * sp));
+        for (int k = 0; k < std::max(1, s.wall_count) && !body.empty(); ++k) {
+            Paths64 loop;
+            if (k == 0 || !s.thin_features) {
+                loop = offset(body, -(w * 0.5 + k * sp));
+            } else {
+                // Weitere Wände nur, wo zwei Bahnen nebeneinander passen; schmaleres füllt eine einzelne Bahn
+                const Paths64 room = offset(body, -k * sp), wide = opening(room, 0.8 * w);
+                loop = offset(Area(room) - Area(wide) < 0.01 * SCALE * SCALE ? room : wide, -w * 0.5);
+            }
             if (loop.empty()) break;
             walls.push_back(SimplifyPaths(loop, 0.005 * SCALE));
+        }
+        if (walls.empty() && !thin.empty()) {
+            const size_t first = out.size();
+            orderThin(std::move(thin), pos, out);
+            if (below) gradeWalls(out, first, *below, w);
+            continue;
         }
         if (walls.empty()) {
             // Sehr schmale Struktur: wenigstens eine Linie in der Mitte versuchen
@@ -694,19 +798,58 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         const size_t firstWall = out.size();
         for (long k = static_cast<long>(walls.size()) - 1; k >= 1; --k)
             orderLoops(walls[k], SL_PATH_INNER_WALL, false, pos, out);
-        orderLoops(walls[0], SL_PATH_OUTER_WALL, true, pos, out);
+        orderLoops(walls[0], SL_PATH_OUTER_WALL, false, pos, out);
+        orderThin(std::move(thin), pos, out);
         if (below) gradeWalls(out, firstWall, *below, w);
 
         // Infill-Bereich: Innenkante der innersten Wand plus halber Linienabstand, 15 % Überlappung
         const double innerEdge = w + (walls.size() - 1) * sp;
         const double inset = innerEdge + sp * 0.5 - w * 0.15;
-        Paths64 fillArea = offset(island, -inset);
+        Paths64 fillArea = offset(body, -inset);
+
+        // Lücken: zwischen den Wänden und dort, wo innen keine Füllung mehr hineinpasst
+        if (s.thin_features) {
+            Paths64 gaps;
+            auto uncovered = [&](const Paths64& inside, const Paths64& taken) {
+                if (inside.empty()) return;
+                const Paths64 g = taken.empty() ? inside : Difference(inside, taken, FillRule::NonZero);
+                gaps.insert(gaps.end(), g.begin(), g.end());
+            };
+            for (size_t k = 0; k + 1 < walls.size(); ++k)
+                uncovered(offset(walls[k], -w * 0.5), offset(walls[k + 1], w * 0.5 + 0.03));
+            const Paths64 roomy = opening(fillArea, w * 0.75);
+            uncovered(offset(walls.back(), -w * 0.5), offset(roomy, inset - innerEdge + 0.05));
+            gaps = opening(Union(gaps, FillRule::NonZero), 0.07);
+            if (!gaps.empty()) {
+                fillArea = roomy;
+                std::vector<ToolPath> lines;
+                const double widest = std::min(2.2 * w, 2.0 * s.nozzle_diameter);
+                for (const auto& g : splitIslands(gaps))
+                    for (auto& l : medialLines(g, 0.3 * w, widest))
+                        if (lengthOf(l) >= std::max(0.8, 2 * *std::max_element(l.w.begin(), l.w.end())))
+                            {
+                            // Nachbarbahnen haben runde Flanken: etwas breiter, damit nichts offen bleibt
+                            for (double& x : l.w) x += L.h * (1.0 - kPi / 4.0);
+                            lines.push_back(thinPath(l, SL_PATH_GAP_FILL, 0.3 * w, widest));
+                        }
+                orderThin(std::move(lines), pos, out);
+            }
+        }
         if (fillArea.empty()) continue;
 
         Paths64 sparse = internal.empty() ? Paths64{} : Intersect(fillArea, internal, FillRule::NonZero);
         Paths64 solid = Difference(fillArea, sparse, FillRule::NonZero);
         solid = opening(solid, w * 0.45);
         sparse = Difference(fillArea, solid, FillRule::NonZero);
+        // Winzige Infill-Flächen gleich voll füllen (Bambu Studio: unter 15 mm²)
+        if (!sparse.empty() && dens > 0.001 && dens < 0.99) {
+            Paths64 small, rest;
+            for (auto& a : splitIslands(sparse)) {
+                Paths64& to = Area(a) < 15.0 * SCALE * SCALE ? small : rest;
+                to.insert(to.end(), a.begin(), a.end());
+            }
+            if (!small.empty()) { solid = Union(solid, small, FillRule::NonZero); sparse = rest; }
+        }
 
         // Brücken: Boden über Luft …
         if (!air.empty()) {
@@ -748,13 +891,28 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             sparseFill = Intersect(offset(sparse, w * 0.5), reach, FillRule::NonZero);
         }
 
+        // Sichtbare Oberseite: gleichmäßig in eine Richtung, auf Wunsch gebügelt
+        if (!solid.empty()) {
+            const std::vector<Layer>& all = whole ? *whole : layers;
+            Paths64 top = li + 1 < all.size() ? Difference(solid, all[li + 1].slice, FillRule::NonZero) : solid;
+            if (li + 1 < all.size()) top = Intersect(offset(opening(top, w * 0.5), w * 0.1), solid, FillRule::NonZero);
+            if (!top.empty() && li > 0) {
+                const double ang = (li % 2 == 0) ? 45.0 : 135.0;
+                const Paths64 reach = Intersect(offset(top, w * 0.6), offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
+                monotonicLines(clipOpen(extendEnds(fillLines(top, ang, sp), w), reach), ang, sp, SL_PATH_TOP, w * 3.0, top, pos, out);
+                solid = opening(Difference(solid, top, FillRule::NonZero), w * 0.3);
+                if (s.ironing && s.ironing_spacing > 0.02) toIron.push_back(top);
+            }
+        }
+
         if (!solid.empty()) {
             const double ang = (li % 2 == 0) ? 45.0 : 135.0;
             // Enden bis 15 % in die Wand führen; Bahnen parallel zur Wand bleiben unverändert
             const Paths64 solidReach = Intersect(offset(solid, w * 0.6),
                                                  offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
             Paths64 sl = clipOpen(extendEnds(fillLines(solid, ang, sp), w), solidReach);
-            orderLines(std::move(sl), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
+            if (li == 0) monotonicLines(std::move(sl), ang, sp, SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
+            else orderLines(std::move(sl), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
         }
         if (!sparse.empty() && dens > 0.001) {
             if (dens >= 0.99) {
@@ -818,7 +976,107 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         }
     }
 
+    // Bügeln zum Schluss, wenn die ganze Fläche liegt
+    for (const auto& area : toIron)
+        monotonicLines(fillLines(area, 45, s.ironing_spacing), 45, s.ironing_spacing, SL_PATH_IRONING, 1.0, area, pos, out);
+
     L.paths = std::move(out);
+}
+
+// ---------------------------------------------------------------- Naht und Löcher
+
+Paths64 growHoles(const Paths64& slice, double c) {
+    if (std::fabs(c) < 1e-6 || slice.empty()) return slice;
+    Paths64 r;
+    for (const auto& isl : splitIslands(slice)) {
+        Paths64 holes;
+        for (size_t i = 1; i < isl.size(); ++i) {
+            Path64 h = isl[i];
+            std::reverse(h.begin(), h.end());
+            holes.push_back(std::move(h));
+        }
+        Paths64 body{isl.front()};
+        if (!holes.empty()) body = Difference(body, offset(holes, c, JoinType::Round), FillRule::NonZero);
+        r.insert(r.end(), body.begin(), body.end());
+    }
+    return Union(r, FillRule::NonZero);
+}
+
+void placeSeams(std::vector<Layer>& layers, int mode) {
+    if (mode == SL_SEAM_NEAREST) return;
+    std::vector<Point64> last, now;
+    uint32_t rnd = 12345;
+    for (size_t li = 0; li < layers.size(); ++li) {
+        now.clear();
+        for (auto& tp : layers[li].paths) {
+            const size_t n = tp.pts.size();
+            if (tp.type != SL_PATH_OUTER_WALL || !tp.closed || n < 3) continue;
+            size_t at = 0;
+            if (mode == SL_SEAM_RANDOM) {
+                double total = 0;
+                for (size_t k = 0; k < n; ++k) total += Distance(tp.pts[k], tp.pts[(k + 1) % n]);
+                rnd = rnd * 1664525u + 1013904223u;
+                double d = total * (rnd >> 8) / 16777216.0;
+                for (size_t k = 0; k < n; ++k) {
+                    const Point64 a = tp.pts[k], b = tp.pts[(k + 1) % n];
+                    const double len = Distance(a, b);
+                    if (d <= len) {
+                        at = k;
+                        if (len > 2) { // neuen Punkt einfügen, auch mitten auf einer geraden Strecke
+                            const Point64 q(a.x + std::llround(static_cast<double>(b.x - a.x) * d / len), a.y + std::llround(static_cast<double>(b.y - a.y) * d / len));
+                            tp.pts.insert(tp.pts.begin() + static_cast<long>(k) + 1, q);
+                            if (!tp.grade.empty()) tp.grade.insert(tp.grade.begin() + static_cast<long>(k) + 1, tp.grade[k]);
+                            if (!tp.width.empty()) tp.width.insert(tp.width.begin() + static_cast<long>(k) + 1, tp.width[k]);
+                            at = k + 1;
+                        }
+                        break;
+                    }
+                    d -= len;
+                }
+            } else {
+                double y0 = 1e300, y1 = -1e300;
+                for (const auto& p : tp.pts) { y0 = std::min(y0, static_cast<double>(p.y)); y1 = std::max(y1, static_cast<double>(p.y)); }
+                double best = 1e300;
+                for (size_t k = 0; k < n; ++k) {
+                    const Point64& p = tp.pts[k];
+                    double cost = 0;
+                    const double back = y1 > y0 ? (y1 - static_cast<double>(p.y)) / (y1 - y0) : 0; // 0 = ganz hinten
+                    if (mode == SL_SEAM_REAR) {
+                        cost = back + 1e-9 * static_cast<double>(p.x);
+                    } else {
+                        // Ecken verstecken die Naht, einspringende am besten. Gemessen über etwa 0,6 mm.
+                        auto walk = [&](int dir) {
+                            size_t q = k;
+                            for (size_t c = 0; c < n; ++c) {
+                                q = (q + n + static_cast<size_t>(dir + static_cast<int>(n))) % n;
+                                if (Distance(p, tp.pts[q]) > 0.6 * SCALE) break;
+                            }
+                            return tp.pts[q];
+                        };
+                        const Point64 a = walk(-1), b = walk(1);
+                        const double ux = static_cast<double>(p.x - a.x), uy = static_cast<double>(p.y - a.y);
+                        const double vx = static_cast<double>(b.x - p.x), vy = static_cast<double>(b.y - p.y);
+                        const double turn = std::atan2(ux * vy - uy * vx, ux * vx + uy * vy); // > 0: Außenecke
+                        if (turn < -0.35) cost -= 1.5 * std::min(-turn, 1.8);
+                        else if (turn > 0.35) cost -= 0.9 * std::min(turn, 1.8);
+                        double near = 1e300;
+                        for (const auto& q : last) near = std::min(near, Distance(p, q) / SCALE);
+                        cost += near < 6 ? 0.7 * near : 4.2 + 0.5 * back;
+                        const size_t prev = (k + n - 1) % n;
+                        if (!tp.grade.empty() && (tp.grade[k] || tp.grade[prev])) cost += 1.5; // nicht auf Überhängen beginnen
+                    }
+                    if (cost < best - 1e-9) { best = cost; at = k; }
+                }
+            }
+            if (at) {
+                std::rotate(tp.pts.begin(), tp.pts.begin() + static_cast<long>(at), tp.pts.end());
+                if (!tp.grade.empty()) std::rotate(tp.grade.begin(), tp.grade.begin() + static_cast<long>(at), tp.grade.end());
+                if (!tp.width.empty()) std::rotate(tp.width.begin(), tp.width.begin() + static_cast<long>(at), tp.width.end());
+            }
+            now.push_back(tp.pts.front());
+        }
+        if (!now.empty()) last = now;
+    }
 }
 
 } // namespace sw

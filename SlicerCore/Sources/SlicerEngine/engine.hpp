@@ -41,7 +41,15 @@ struct ToolPath {
     Path64 pts;
     int filament = 0;
     bool thick = false;          // runder Strang mit Düsendurchmesser (frei gespannt)
+    std::vector<float> width;    // je Strecke: Bahnbreite in mm; leer = Linienbreite der Schicht
     std::vector<uint8_t> grade;  // je Strecke ab pts[k]: Überstand, siehe GRADE_*; leer = nirgends
+};
+
+// Mittellinie einer schmalen Fläche, w = Breite (mm) je Punkt
+struct ThinLine {
+    Path64 pts;
+    std::vector<double> w;
+    bool closed = false;
 };
 
 // Überstand einer Wandstrecke in Achteln der Linienbreite (0…8), darüber:
@@ -58,6 +66,7 @@ struct Layer {
     Paths64 overhang;
     Paths64 support;
     Paths64 supportIface;
+    Paths64 tree;      // Äste von Baumstützen
     std::vector<ToolPath> paths; // in Druckreihenfolge
 };
 
@@ -114,8 +123,19 @@ void findInternal(std::vector<Layer>& layers, size_t li, const sl_settings& s);
 // whole: alle Objekte zusammen (bei mehreren Filamenten), sonst layers selbst
 void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts = PART_ALL,
                         const std::vector<Layer>* whole = nullptr);
+// Dreht die Außenwände aller Schichten so, dass ihre Naht an der gewünschten Stelle liegt
+void placeSeams(std::vector<Layer>& layers, int mode);
+// Vergrößert Löcher rundum um c mm
+Paths64 growHoles(const Paths64& slice, double c);
+std::vector<Paths64> splitIslands(const Paths64& p);
+// tree.cpp: füllt Layer::tree und Layer::supportIface aus Layer::overhang
+void growTrees(std::vector<Layer>& layers, const sl_settings& s,
+               const std::atomic<bool>& cancel, const std::function<void(double)>& progress);
 Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
 Paths64 opening(const Paths64& p, double r);
+
+// medial.cpp: Mittellinien einer Insel (Außenrand und Löcher) für Breiten zwischen minW und maxW
+std::vector<ThinLine> medialLines(const Paths64& region, double minW, double maxW);
 
 // flush.cpp: gemessene Spülmenge (mm³) für ähnliche Farben, -1 = kein Messwert
 int measuredFlush(uint32_t from, uint32_t to, bool dual);

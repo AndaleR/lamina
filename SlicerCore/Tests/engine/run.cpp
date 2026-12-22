@@ -31,6 +31,10 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--support") { s.support_enabled = 1; continue; }
+        if (a == "--tree") { s.support_enabled = 1; s.support_tree = 1; continue; }
+        if (a == "--iron") { s.ironing = 1; continue; }
+        if (a == "--seam") { s.seam_position = std::atoi(argv[++i]); continue; }
+        if (a == "--holes") { s.hole_offset = std::atof(argv[++i]); continue; }
         if (a == "--ctx") { ctxDir = argv[++i]; continue; }
         if (a == "--fil") { objFil = std::atoi(argv[++i]); continue; }
         if (a == "--tower") { tower = true; continue; }
