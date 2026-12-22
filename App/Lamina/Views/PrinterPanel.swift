@@ -324,6 +324,8 @@ struct PrinterPanel: View {
 /// Bestätigung und Ablauf „An Drucker senden“
 struct SendToPrinterSheet: View {
     @Bindable var model: AppModel
+    /// Öffnet die Druckansicht; nil, wenn der Drucker nicht direkt erreichbar ist
+    var watch: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var acknowledged = false
@@ -389,6 +391,10 @@ struct SendToPrinterSheet: View {
                         }
                     case .done:
                         Card { Notice(text: message, symbol: "checkmark.circle.fill", tint: Theme.success) }
+                        if let watch {
+                            Button(action: watch) { Label("Druck ansehen", systemImage: "video.fill").frame(maxWidth: .infinity) }
+                                .buttonStyle(PrimaryButtonStyle())
+                        }
                     case .failed:
                         Card { Notice(text: message, symbol: "xmark.octagon.fill", tint: Theme.danger) }
                     }

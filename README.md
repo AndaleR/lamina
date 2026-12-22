@@ -19,6 +19,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
   (`{if …}`, `[variable]`, Ausdrücke) – geprüft gegen eine echte X2D-Datei aus Bambu Studio 2.09
 - Druckauftrag als `.gcode.3mf` mit vollständigen Metadaten (Modell-ID, Filament, Projekteinstellungen)
 - Mehrere Drucker speichern; senden direkt im LAN oder über **Bambuddy** (Proxy oder Warteschlange)
+- Druckansicht mit Live-Kamera (H.264 über RTSPS bzw. Einzelbilder bei A1/P1), Fortschritt, Pause, Stopp und Licht
 - Schichtvorschau, Zeit- und Filamentschätzung, G-Code-Export
 
 ## Projekt öffnen

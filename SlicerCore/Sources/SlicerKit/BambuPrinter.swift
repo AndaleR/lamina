@@ -304,7 +304,7 @@ public enum BambuLANClient {
 
     // MARK: - Intern
 
-    private static func makePrinter<T>(_ config: BambuPrinterConfig, _ accessCode: String,
+    static func makePrinter<T>(_ config: BambuPrinterConfig, _ accessCode: String,
                                        _ body: (inout bl_printer) throws -> T) rethrows -> T {
         try config.host.trimmingCharacters(in: .whitespaces).withCString { host in
             try accessCode.withCString { code in
@@ -318,7 +318,7 @@ public enum BambuLANClient {
         }
     }
 
-    private static func mqtt(config: BambuPrinterConfig, accessCode: String, payload: String?,
+    static func mqtt(config: BambuPrinterConfig, accessCode: String, payload: String?,
                              waitFor: String, waitSeconds: Int32) throws -> String {
         let respCap = 256 * 1024
         var response = [CChar](repeating: 0, count: respCap)
