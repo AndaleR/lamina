@@ -105,6 +105,9 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
 Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
 Paths64 opening(const Paths64& p, double r);
 
+// flush.cpp: gemessene Spülmenge (mm³) für ähnliche Farben, -1 = kein Messwert
+int measuredFlush(uint32_t from, uint32_t to, bool dual);
+
 // tower.cpp: fügt den Reinigungsturm in die fertigen Schichten ein
 void addPrimeTower(std::vector<Layer>& layers, const sl_settings& s, const FilamentSet& filaments,
                    const std::vector<std::pair<double, double>>& exclude);
