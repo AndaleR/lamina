@@ -40,13 +40,21 @@ struct ToolPath {
     bool closed = false;
     Path64 pts;
     int filament = 0;
+    bool thick = false;          // runder Strang mit Düsendurchmesser (frei gespannt)
+    std::vector<uint8_t> grade;  // je Strecke ab pts[k]: Überstand, siehe GRADE_*; leer = nirgends
 };
+
+// Überstand einer Wandstrecke in Achteln der Linienbreite (0…8), darüber:
+constexpr uint8_t GRADE_AIR = 9;     // ganz in der Luft
+constexpr uint8_t GRADE_BRIDGE = 10; // in der Luft, aber an beiden Enden gehalten
+inline double gradeRatio(uint8_t g) { return g >= 8 ? 1.0 : g / 8.0; }
 
 struct Layer {
     double z = 0;      // Oberkante
     double h = 0;      // Schichthöhe
     double w = 0;      // Linienbreite
     Paths64 slice;     // Querschnitt aller Objekte
+    Paths64 internal;  // hier liegt oben und unten genug darüber/darunter: normales Infill
     Paths64 overhang;
     Paths64 support;
     Paths64 supportIface;
@@ -101,7 +109,11 @@ Paths64 sliceMesh(const IndexedMesh& mesh, const std::vector<uint32_t>& tris, do
 void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
                      const std::atomic<bool>& cancel, const std::function<void(double)>& progress);
 enum LayerParts { PART_BASE = 1 /* Skirt, Brim, Stützen */, PART_MODEL = 2, PART_ALL = 3 };
-void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts = PART_ALL);
+// Füllt Layer::internal; vor generateLayerPaths für alle Schichten aufrufen
+void findInternal(std::vector<Layer>& layers, size_t li, const sl_settings& s);
+// whole: alle Objekte zusammen (bei mehreren Filamenten), sonst layers selbst
+void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts = PART_ALL,
+                        const std::vector<Layer>* whole = nullptr);
 Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
 Paths64 opening(const Paths64& p, double r);
 

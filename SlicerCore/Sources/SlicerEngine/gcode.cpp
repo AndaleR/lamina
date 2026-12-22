@@ -22,6 +22,8 @@ const char* typeName(int t) {
         case SL_PATH_SUPPORT_INTERFACE: return "Support interface";
         case SL_PATH_SKIRT_BRIM: return "Skirt";
         case SL_PATH_PRIME_TOWER: return "Prime tower";
+        case SL_PATH_OVERHANG: return "Overhang wall";
+        case SL_PATH_BRIDGE: return "Bridge";
         default: return "Custom";
     }
 }
@@ -52,6 +54,8 @@ public:
         if (text.back() != '\n') out += '\n';
     }
 
+    // f_ ist der zuletzt ausgegebene Vorschub der Druckbahnen. F gilt im Drucker für G0 und G1 gemeinsam,
+    // deshalb wird er nach jeder anderen Bewegung ungültig (f_ = -1).
     void setPos(double x, double y, double z) { x_ = x; y_ = y; z_ = z; }
     void use(const sl_settings& s) { s_ = &s; }
 
@@ -70,6 +74,7 @@ public:
         const double rest = length - retracted_;
         if (rest > 1e-4) {
             line("G1 E" + fmt("%.3f", -rest) + " F" + fmt("%.0f", s_->retract_speed * 60));
+            f_ = -1;
             time += rest / std::max(1.0, s_->retract_speed);
             retracted_ = length;
         }
@@ -106,6 +111,7 @@ public:
         const double rest = s_->retract_length - done;
         if (rest > 1e-4) {
             line("G1 E" + fmt("%.3f", -rest) + " F" + fmt("%.0f", s_->retract_speed * 60));
+            f_ = -1;
             time += rest / std::max(1.0, s_->retract_speed);
         }
         retracted_ = s_->retract_length;
@@ -114,6 +120,7 @@ public:
     void unretract() {
         if (retracted_ <= 0) return;
         line("G1 E" + fmt("%.3f", retracted_) + " F" + fmt("%.0f", s_->retract_speed * 60));
+        f_ = -1;
         time += retracted_ / std::max(1.0, s_->retract_speed);
         retracted_ = 0;
     }
@@ -121,6 +128,7 @@ public:
     void moveZ(double z) {
         if (std::fabs(z - z_) < 1e-6) return;
         line("G1 Z" + fmt("%.3f", z) + " F" + fmt("%.0f", kZSpeed * 60));
+        f_ = -1;
         time += std::fabs(z - z_) / kZSpeed;
         z_ = z;
     }
@@ -130,6 +138,7 @@ public:
             // erst in sicherer Höhe über das Ziel fahren, dann absenken (wie Bambu Studio)
             freshPos_ = false;
             line("G0 X" + fmt("%.3f", x) + " Y" + fmt("%.3f", y) + " F" + fmt("%.0f", s_->speed_travel * 60));
+            f_ = -1;
             x_ = x; y_ = y;
             moveZ(layerZ);
             return;
@@ -143,6 +152,7 @@ public:
         }
         trail_.clear();
         line("G0 X" + fmt("%.3f", x) + " Y" + fmt("%.3f", y) + " F" + fmt("%.0f", s_->speed_travel * 60));
+        f_ = -1;
         time += d / std::max(1.0, s_->speed_travel);
         x_ = x; y_ = y;
         moveZ(layerZ);
@@ -179,6 +189,11 @@ public:
         const double area = std::max(0.0, w - h) * h + kPi * h * h * 0.25;
         return area / filamentArea_ * s_->flow_ratio;
     }
+    // Runder Strang mit Düsendurchmesser
+    double ePerMMRound() const {
+        const double d = s_->nozzle_diameter;
+        return kPi * d * d * 0.25 / filamentArea_ * s_->flow_ratio;
+    }
 
 private:
     static constexpr double kZSpeed = 12.0; // mm/s
@@ -201,8 +216,21 @@ double nominalSpeed(int type, const sl_settings& s) {
         case SL_PATH_SUPPORT_INTERFACE: return s.speed_support * 0.8;
         case SL_PATH_SKIRT_BRIM: return s.speed_first_layer;
         case SL_PATH_PRIME_TOWER: return std::min(90.0, s.speed_inner_wall);
+        case SL_PATH_BRIDGE: return s.bridge_speed > 0 ? s.bridge_speed : s.speed_solid_infill;
         default: return s.speed_inner_wall;
     }
+}
+
+// Geschwindigkeit einer überstehenden Wandstrecke: zwischen den Stufen gemittelt wie in Bambu Studio
+double overhangSpeed(uint8_t grade, double normal, const sl_settings& s) {
+    if (!grade || !s.overhang_slowdown) return normal;
+    auto step = [&](int k) { return k <= 0 || s.overhang_speed[k - 1] <= 0 ? normal : s.overhang_speed[k - 1]; };
+    if (grade == GRADE_BRIDGE) return s.bridge_speed > 0 ? std::min(normal, s.bridge_speed) : normal;
+    if (grade == GRADE_AIR) return std::min(normal, step(5));
+    const double d = gradeRatio(grade) * 4;
+    const int lo = static_cast<int>(d);
+    if (lo >= 4) return std::min(normal, step(4));
+    return std::min(normal, step(lo) + (step(lo + 1) - step(lo)) * (d - lo));
 }
 
 // Beschleunigung je Linientyp (0 in Teilwerten = Standardwert)
@@ -539,8 +567,10 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
             if (base.bed_temp != base.first_layer_bed_temp) em.line("M140 S" + fmt("%.0f", base.bed_temp));
         }
         const double lt = (layerTimes && li < layerTimes->size()) ? (*layerTimes)[li] : 0;
-        const auto applyFan = [&] {
-            const int fan = fanForLayer(cur(), li, lt);
+        const auto applyFan = [&](bool exposed = false) {
+            int fan = fanForLayer(cur(), li, lt);
+            if (exposed && cur().overhang_fan_speed >= 0 && static_cast<int>(li) >= cur().fan_start_layer)
+                fan = std::max(fan, static_cast<int>(std::lround(std::min(1.0, cur().overhang_fan_speed) * 255)));
             if (fan == lastFan) return;
             em.line(fan > 0 ? "M106 S" + std::to_string(fan) : std::string("M106 S0"));
             lastFan = fan;
@@ -570,8 +600,10 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
                 applySlow();
             }
             const sl_settings& s = cur();
-            const double ePerMM = em.ePerMM(L.w, L.h);
-            const double volCap = s.max_volumetric_speed > 0 ? s.max_volumetric_speed / (L.w * L.h) : 1e9;
+            const double ePerMM = (tp.thick ? em.ePerMMRound() : em.ePerMM(L.w, L.h))
+                                * (tp.type == SL_PATH_BRIDGE && s.bridge_flow > 0 ? s.bridge_flow : 1.0);
+            const double area = tp.thick ? kPi * s.nozzle_diameter * s.nozzle_diameter * 0.25 : L.w * L.h;
+            const double volCap = s.max_volumetric_speed > 0 ? s.max_volumetric_speed / area : 1e9;
             double speed = (li == 0) ? std::min(s.speed_first_layer, nominalSpeed(tp.type, s))
                                      : nominalSpeed(tp.type, s);
             speed = std::min(speed, volCap);
@@ -581,15 +613,43 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
                     len += std::hypot(toMM(tp.pts[k].x - tp.pts[k - 1].x), toMM(tp.pts[k].y - tp.pts[k - 1].y));
                 heatWaiting(em, *multi, len / std::max(1.0, speed));
             }
-            if (slow < 1.0) speed = std::max(std::min(speed, s.min_print_speed), speed * slow);
+            const double full = speed;
+            const auto slowed = [&](double v) {
+                return slow < 1.0 ? std::max(std::min(v, s.min_print_speed), v * slow) : v;
+            };
+            speed = slowed(full);
             if (tp.type != lastType) {
                 em.line(std::string("; FEATURE: ") + typeName(tp.type));
-                em.line("; LINE_WIDTH: " + formatNumber(L.w));
+                em.line("; LINE_WIDTH: " + formatNumber(tp.thick ? s.nozzle_diameter : L.w));
                 lastType = tp.type;
             }
+            // Lüfter: Brücken und Wände ab dem eingestellten Überstand stärker kühlen
+            const double fanFrom = s.overhang_fan_threshold;
+            const auto exposed = [&](size_t k) {
+                if (tp.type == SL_PATH_BRIDGE) return true;
+                if (fanFrom <= 0 && tp.type == SL_PATH_OUTER_WALL) return true;
+                return !tp.grade.empty() && gradeRatio(tp.grade[k]) > std::max(0.25, fanFrom);
+            };
+            if (tp.grade.empty()) applyFan(exposed(0));
             em.setAccel(travelAccel(li, s));
             em.travelTo(toMM(tp.pts[0].x), toMM(tp.pts[0].y), L.z);
             em.setAccel(featureAccel(tp.type, li, s));
+            if (!tp.grade.empty()) {
+                const size_t n = tp.pts.size();
+                for (size_t k = 0; k < (tp.closed ? n : n - 1); ++k) {
+                    const uint8_t g = tp.grade[k];
+                    const int kind = g >= GRADE_AIR ? SL_PATH_OVERHANG : tp.type;
+                    if (kind != lastType) {
+                        em.line(std::string("; FEATURE: ") + typeName(kind));
+                        em.line("; LINE_WIDTH: " + formatNumber(L.w));
+                        lastType = kind;
+                    }
+                    applyFan(exposed(k));
+                    const Point64& p = tp.pts[(k + 1) % n];
+                    em.extrudeTo(toMM(p.x), toMM(p.y), ePerMM, slowed(overhangSpeed(g, full, s)));
+                }
+                continue;
+            }
             for (size_t k = 1; k < tp.pts.size(); ++k)
                 em.extrudeTo(toMM(tp.pts[k].x), toMM(tp.pts[k].y), ePerMM, speed);
             if (tp.closed)

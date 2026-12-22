@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 
 namespace sw {
 
@@ -301,6 +302,203 @@ Paths64 intersectAll(const std::vector<Layer>& layers, long from, long to) {
     return acc;
 }
 
+// ---------------------------------------------------------------- Brücken und Überhänge
+
+// Schnelle Abfragen an eine Fläche: innen oder außen, Abstand zum Rand (bis 1 mm)
+class RegionIndex {
+public:
+    explicit RegionIndex(const Paths64& region) {
+        size_t total = 0;
+        for (const auto& p : region) total += p.size();
+        if (!total) return;
+        const Rect64 b = GetBounds(region);
+        x0_ = b.left; y0_ = b.top;
+        nx_ = static_cast<size_t>((b.right - b.left) / CELL) + 1;
+        ny_ = static_cast<size_t>((b.bottom - b.top) / CELL) + 1;
+        edges_.reserve(total);
+        rows_.resize(ny_);
+        cells_.resize(nx_ * ny_);
+        for (const auto& p : region)
+            for (size_t i = 0; i < p.size(); ++i) {
+                const Point64 &a = p[i], &c = p[(i + 1) % p.size()];
+                if (a == c) continue;
+                const uint32_t id = static_cast<uint32_t>(edges_.size());
+                edges_.push_back({a, c});
+                const size_t r0 = row(std::min(a.y, c.y)), r1 = row(std::max(a.y, c.y));
+                const size_t c0 = col(std::min(a.x, c.x)), c1 = col(std::max(a.x, c.x));
+                for (size_t r = r0; r <= r1; ++r) {
+                    rows_[r].push_back(id);
+                    for (size_t q = c0; q <= c1; ++q) {
+                        // lange schräge Kanten nur in die Zellen legen, die sie wirklich berühren
+                        if (r1 > r0 && c1 > c0 && c1 - c0 + r1 - r0 > 4 && cellDistance(edges_.back(), q, r) > CELL) continue;
+                        cells_[r * nx_ + q].push_back(id);
+                    }
+                }
+            }
+    }
+    bool inside(const Point64& p) const {
+        if (edges_.empty() || p.y < y0_ || p.y >= y0_ + static_cast<int64_t>(ny_) * CELL) return false;
+        bool in = false;
+        for (const uint32_t id : rows_[row(p.y)]) {
+            const auto& e = edges_[id];
+            if ((e.a.y > p.y) == (e.b.y > p.y)) continue;
+            const double x = static_cast<double>(e.a.x) + static_cast<double>(p.y - e.a.y)
+                           * static_cast<double>(e.b.x - e.a.x) / static_cast<double>(e.b.y - e.a.y);
+            if (x > static_cast<double>(p.x)) in = !in;
+        }
+        return in;
+    }
+    // Abstand zum Rand in mm, höchstens 1
+    double distance(const Point64& p) const {
+        double best = static_cast<double>(CELL) * static_cast<double>(CELL);
+        if (edges_.empty()) return 1.0;
+        const int64_t cx = floorDiv(p.x - x0_), cy = floorDiv(p.y - y0_);
+        for (int64_t r = cy - 1; r <= cy + 1; ++r)
+            for (int64_t q = cx - 1; q <= cx + 1; ++q) {
+                if (r < 0 || q < 0 || r >= static_cast<int64_t>(ny_) || q >= static_cast<int64_t>(nx_)) continue;
+                for (const uint32_t id : cells_[static_cast<size_t>(r) * nx_ + static_cast<size_t>(q)])
+                    best = std::min(best, edgeSqr(edges_[id], static_cast<double>(p.x), static_cast<double>(p.y)));
+            }
+        return std::sqrt(best) / SCALE;
+    }
+
+private:
+    static constexpr int64_t CELL = 1000; // 1 mm
+    struct Edge { Point64 a, b; };
+    static int64_t floorDiv(int64_t v) { return v >= 0 ? v / CELL : -((-v + CELL - 1) / CELL); }
+    size_t row(int64_t y) const { return std::min(ny_ - 1, static_cast<size_t>((y - y0_) / CELL)); }
+    size_t col(int64_t x) const { return std::min(nx_ - 1, static_cast<size_t>((x - x0_) / CELL)); }
+    static double edgeSqr(const Edge& e, double px, double py) {
+        const double ax = static_cast<double>(e.a.x), ay = static_cast<double>(e.a.y);
+        const double dx = static_cast<double>(e.b.x) - ax, dy = static_cast<double>(e.b.y) - ay;
+        const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
+        const double ex = ax + t * dx - px, ey = ay + t * dy - py;
+        return ex * ex + ey * ey;
+    }
+    double cellDistance(const Edge& e, size_t q, size_t r) const {
+        return std::sqrt(edgeSqr(e, static_cast<double>(x0_) + (static_cast<double>(q) + 0.5) * CELL,
+                                 static_cast<double>(y0_) + (static_cast<double>(r) + 0.5) * CELL));
+    }
+    int64_t x0_ = 0, y0_ = 0;
+    size_t nx_ = 0, ny_ = 0;
+    std::vector<Edge> edges_;
+    std::vector<std::vector<uint32_t>> rows_, cells_;
+};
+
+// Überstand der Wände über die Schicht darunter bestimmen; Strecken werden dabei bei Bedarf geteilt
+void gradeWalls(std::vector<ToolPath>& paths, size_t first, const RegionIndex& below, double w) {
+    const double step = 0.3 * SCALE;
+    for (size_t i = first; i < paths.size(); ++i) {
+        ToolPath& tp = paths[i];
+        const size_t n = tp.pts.size();
+        if (n < 2) continue;
+        auto gradeAt = [&](double x, double y) -> uint8_t {
+            const Point64 p(std::llround(x), std::llround(y));
+            const double d = below.distance(p);
+            const double out = below.inside(p) ? -d : d;       // Mitte der Linie gegen den Rand darunter
+            const double f = (out + w * 0.5) / w;
+            if (f >= 1.0) return GRADE_AIR;
+            const int g = static_cast<int>(std::lround(f * 8));
+            return static_cast<uint8_t>(g < 3 ? 0 : std::min(g, 8)); // unter einem Drittel hält die Linie sicher
+        };
+        Path64 pts;
+        std::vector<uint8_t> grade;
+        bool any = false;
+        for (size_t k = 0; k < (tp.closed ? n : n - 1); ++k) {
+            const Point64 a = tp.pts[k], b = tp.pts[(k + 1) % n];
+            const double dx = static_cast<double>(b.x - a.x), dy = static_cast<double>(b.y - a.y);
+            const int parts = std::max(1, static_cast<int>(std::ceil(std::hypot(dx, dy) / step)));
+            int last = -1;
+            for (int q = 0; q < parts; ++q) {
+                const double t = (q + 0.5) / parts;
+                const uint8_t g = gradeAt(static_cast<double>(a.x) + dx * t, static_cast<double>(a.y) + dy * t);
+                if (g != last) {
+                    pts.push_back(q == 0 ? a : Point64(a.x + std::llround(dx * q / parts), a.y + std::llround(dy * q / parts)));
+                    grade.push_back(g);
+                    last = g;
+                }
+                any = any || g;
+            }
+        }
+        if (!any) continue;
+        if (!tp.closed) { pts.push_back(tp.pts.back()); grade.push_back(0); }
+        tp.pts = std::move(pts);
+        tp.grade = std::move(grade);
+        // Freie Strecken, die gerade von einem Halt zum nächsten laufen, sind Brücken
+        const size_t m = tp.pts.size(), segs = tp.closed ? m : m - 1;
+        size_t s0 = 0;
+        while (s0 < segs && tp.grade[s0] == GRADE_AIR) ++s0;
+        if (s0 == segs) continue; // Wand hängt rundum in der Luft
+        for (size_t c = 0; c < segs;) {
+            const size_t k = (s0 + c) % segs;
+            if (tp.grade[k] != GRADE_AIR) { ++c; continue; }
+            size_t e = c;
+            double len = 0;
+            while (e < segs && tp.grade[(s0 + e) % segs] == GRADE_AIR) {
+                const size_t q = (s0 + e) % segs;
+                len += Distance(tp.pts[q], tp.pts[(q + 1) % m]);
+                ++e;
+            }
+            if (!tp.closed && (k == 0 || (s0 + e) % segs == 0)) { c = e; continue; }
+            const double chord = Distance(tp.pts[k], tp.pts[(s0 + e) % m]);
+            if (len > 0 && chord / len > 0.97)
+                for (size_t q = c; q < e; ++q) tp.grade[(s0 + q) % segs] = GRADE_BRIDGE;
+            c = e;
+        }
+    }
+}
+
+// Richtung, in der die meisten Linien an beiden Enden aufliegen, bei Gleichstand die kürzesten
+double bridgeAngle(const Paths64& area, const Paths64& anchors, double w) {
+    const RegionIndex hold(anchors);
+    const Rect64 b = GetBounds(area);
+    const double sp = std::max(w, static_cast<double>(std::max(b.right - b.left, b.bottom - b.top)) / SCALE / 30.0);
+    double bestScore = -1, bestAngle = 45;
+    // gerade und diagonale Richtungen zuerst, andere nur bei klarem Vorteil
+    std::vector<int> angles{0, 90, 45, 135};
+    for (int a = 5; a < 180; a += 5) if (a % 45) angles.push_back(a);
+    for (const int a : angles) {
+        double total = 0, held = 0, mean = 0;
+        const Paths64 lines = fillLines(area, a, sp, sp * 0.5);
+        if (lines.empty()) continue;
+        for (const auto& l : lines) {
+            const double len = Distance(l.front(), l.back());
+            const double ux = static_cast<double>(l.back().x - l.front().x) / len, uy = static_cast<double>(l.back().y - l.front().y) / len;
+            auto ends = [&](const Point64& p, double dir) {
+                for (const double e : {0.35, 0.8})
+                    if (hold.inside(Point64(p.x + std::llround(ux * dir * e * SCALE), p.y + std::llround(uy * dir * e * SCALE)))) return true;
+                return false;
+            };
+            const int n = (ends(l.front(), -1) ? 1 : 0) + (ends(l.back(), 1) ? 1 : 0);
+            total += len;
+            held += n == 2 ? len : n == 1 ? 0.2 * len : 0;
+        }
+        mean = total / static_cast<double>(lines.size()) / SCALE;
+        const double score = held / total - 0.002 * mean;
+        if (score > bestScore + 0.02) { bestScore = score; bestAngle = a; }
+    }
+    return bestAngle;
+}
+
+// Linien der Schicht darunter möglichst quer überspannen
+double angleOverInfill(const sl_settings& s, size_t li) {
+    switch (s.infill_pattern) {
+        case SL_INFILL_LINES: return (li % 2 == 0) ? 45.0 : 135.0; // darunter liegt die andere Richtung
+        case SL_INFILL_TRIANGLES: case SL_INFILL_CUBIC: return 90.0;
+        default: return 135.0;
+    }
+}
+
+// Erste Schicht um c einrücken, ohne dünne Stege zu verlieren
+Paths64 elephantFoot(const Paths64& slice, double c, double w) {
+    if (c <= 0) return slice;
+    const Paths64 wide = opening(slice, w * 0.75 + c);
+    const Paths64 narrow = Difference(slice, offset(wide, 0.02), FillRule::NonZero);
+    Paths64 r = offset(wide, -c);
+    r = Union(r, narrow, FillRule::NonZero);
+    return Intersect(r, slice, FillRule::NonZero);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- Stützen
@@ -387,16 +585,32 @@ void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
 
 // ---------------------------------------------------------------- Werkzeugwege einer Schicht
 
-void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts) {
+void findInternal(std::vector<Layer>& layers, size_t li, const sl_settings& s) {
+    // Was liegt darüber/darunter? (für Top/Bottom)
+    Layer& L = layers[li];
+    const long l = static_cast<long>(li);
+    const int top = std::max(0, s.top_layers);
+    const int bottom = std::max(0, s.bottom_layers);
+    L.internal.clear();
+    if (top == 0 && bottom == 0) { L.internal = L.slice; return; }
+    const Paths64 above = top > 0 ? intersectAll(layers, l + 1, l + top) : L.slice;
+    if (above.empty()) return;
+    const Paths64 below = bottom > 0 ? intersectAll(layers, l - bottom, l - 1) : L.slice;
+    if (!below.empty()) L.internal = Intersect(above, below, FillRule::NonZero);
+}
+
+void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts,
+                        const std::vector<Layer>* whole) {
     Layer& L = layers[li];
     const double w = L.w;
+    const Paths64 slice = li == 0 ? elephantFoot(L.slice, s.elephant_foot, w) : L.slice;
     std::vector<ToolPath> out;
     Point64 pos(0, 0);
 
     // --- Skirt & Brim (nur erste Schicht)
     if (li == 0 && (parts & PART_BASE)) {
         Paths64 outer;
-        for (const auto& isl : splitIslands(L.slice)) outer.push_back(isl.front());
+        for (const auto& isl : splitIslands(slice)) outer.push_back(isl.front());
         Paths64 base = Union(outer, L.support, FillRule::NonZero);
         if (s.skirt_loops > 0 && !base.empty()) {
             Paths64 loops;
@@ -431,23 +645,22 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
 
     if (!(parts & PART_MODEL)) { L.paths = std::move(out); return; }
 
-    // --- Was liegt darüber/darunter? (für Top/Bottom)
-    const long n = static_cast<long>(layers.size());
-    const long l = static_cast<long>(li);
-    const int top = std::max(0, s.top_layers);
-    const int bottom = std::max(0, s.bottom_layers);
-    Paths64 internal;
-    if (top == 0 && bottom == 0) {
-        internal = L.slice;
-    } else {
-        const Paths64 above = top > 0 ? intersectAll(layers, l + 1, l + top) : L.slice;
-        const Paths64 below = bottom > 0 ? intersectAll(layers, l - bottom, l - 1) : L.slice;
-        if (!above.empty() && !below.empty()) internal = Intersect(above, below, FillRule::NonZero);
+    const Paths64& internal = L.internal;
+
+    // --- Was hängt in der Luft?
+    const Paths64* under = li > 0 ? &(whole ? *whole : layers)[li - 1].slice : nullptr;
+    Paths64 air;                          // Fläche ohne etwas darunter
+    std::unique_ptr<RegionIndex> below;   // nur, wenn Wände nennenswert überstehen
+    if (under) {
+        if (!opening(Difference(L.slice, offset(*under, w * 0.3), FillRule::NonZero), 0.01).empty()) {
+            air = Difference(L.slice, *under, FillRule::NonZero);
+            if (s.overhang_slowdown || s.overhang_fan_speed >= 0) below = std::make_unique<RegionIndex>(*under);
+        }
     }
-    (void)n;
+    const double dens = std::clamp(s.infill_density, 0.0, 1.0);
 
     // --- Inseln
-    std::vector<Paths64> islands = splitIslands(L.slice);
+    std::vector<Paths64> islands = splitIslands(slice);
     std::vector<bool> done(islands.size(), false);
     for (size_t cnt = 0; cnt < islands.size(); ++cnt) {
         // nächste Insel
@@ -478,9 +691,11 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             if (!thin.empty()) orderLoops(thin, SL_PATH_OUTER_WALL, true, pos, out);
             continue;
         }
+        const size_t firstWall = out.size();
         for (long k = static_cast<long>(walls.size()) - 1; k >= 1; --k)
             orderLoops(walls[k], SL_PATH_INNER_WALL, false, pos, out);
         orderLoops(walls[0], SL_PATH_OUTER_WALL, true, pos, out);
+        if (below) gradeWalls(out, firstWall, *below, w);
 
         // Infill-Bereich: Innenkante der innersten Wand plus halber Linienabstand, 15 % Überlappung
         const double innerEdge = w + (walls.size() - 1) * sp;
@@ -492,6 +707,38 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
         Paths64 solid = Difference(fillArea, sparse, FillRule::NonZero);
         solid = opening(solid, w * 0.45);
         sparse = Difference(fillArea, solid, FillRule::NonZero);
+
+        // Brücken: Boden über Luft …
+        if (!air.empty()) {
+            const Paths64 open = opening(Intersect(fillArea, air, FillRule::NonZero), w * 0.75);
+            for (const auto& a : splitIslands(open)) {
+                const Paths64 anchors = Intersect(offset(a, 1.5), *under, FillRule::NonZero);
+                const double ang = bridgeAngle(a, anchors, w);
+                // … mit etwas Auflage auf beiden Seiten
+                const Paths64 area = Intersect(offset(a, 1.5), fillArea, FillRule::NonZero);
+                const Paths64 reach = Intersect(offset(area, w * 0.6), offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
+                orderLines(clipOpen(extendEnds(fillLines(area, ang, sp), w), reach), SL_PATH_BRIDGE, w * 3.0, area, pos, out);
+                solid = Difference(solid, area, FillRule::NonZero);
+                sparse = Difference(sparse, area, FillRule::NonZero);
+            }
+        }
+        // … und die erste geschlossene Schicht über dem Infill, mit rundem Strang gespannt
+        if (li > 0 && dens < 0.99 && !solid.empty() && !layers[li - 1].internal.empty()) {
+            const double nd = s.nozzle_diameter, bsp = nd + 0.05;
+            const Paths64 inner = offset(layers[li - 1].slice, -inset);
+            Paths64 over = Intersect(Intersect(solid, layers[li - 1].internal, FillRule::NonZero), inner, FillRule::NonZero);
+            over = opening(over, w * 1.5);
+            for (const auto& a : splitIslands(over)) {
+                const Paths64 area = Intersect(offset(a, 1.0), solid, FillRule::NonZero);
+                const double ang = dens > 0.001 ? angleOverInfill(s, li)
+                                                : bridgeAngle(a, Difference(layers[li - 1].slice, a, FillRule::NonZero), w);
+                const Paths64 reach = Intersect(offset(area, w * 0.6), offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
+                const size_t first = out.size();
+                orderLines(clipOpen(extendEnds(fillLines(area, ang, bsp), w), reach), SL_PATH_BRIDGE, nd * 3.0, area, pos, out);
+                for (size_t k = first; k < out.size(); ++k) out[k].thick = true;
+                solid = Difference(solid, area, FillRule::NonZero);
+            }
+        }
 
         // Füll-Linien reichen bis in die innerste Wand (15 % Überlappung, wie Bambu Studio)
         // und ein Stück in angrenzendes Vollinfill, damit sie dort anbinden.
@@ -509,7 +756,6 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             Paths64 sl = clipOpen(extendEnds(fillLines(solid, ang, sp), w), solidReach);
             orderLines(std::move(sl), SL_PATH_SOLID_INFILL, w * 3.0, solid, pos, out);
         }
-        const double dens = std::clamp(s.infill_density, 0.0, 1.0);
         if (!sparse.empty() && dens > 0.001) {
             if (dens >= 0.99) {
                 const double ang = (li % 2 == 0) ? 45.0 : 135.0;

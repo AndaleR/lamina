@@ -24,7 +24,9 @@ enum {
     SL_PATH_SUPPORT_INTERFACE = 5,
     SL_PATH_SKIRT_BRIM = 6,
     SL_PATH_PRIME_TOWER = 7,
-    SL_PATH_TYPE_COUNT = 8
+    SL_PATH_OVERHANG = 8,       // Wandstück, das weit übersteht (nur in der Vorschau)
+    SL_PATH_BRIDGE = 9,         // Brücke, auch die erste geschlossene Schicht über dem Infill
+    SL_PATH_TYPE_COUNT = 10
 };
 
 enum {
@@ -98,6 +100,15 @@ typedef struct sl_settings {
     double wipe_distance;       // mm: beim Rückzug über die letzte Linie zurückfahren (0 = aus)
 
     double flow_ratio;
+
+    // Brücken und Überhänge
+    double bridge_speed;             // mm/s
+    double bridge_flow;              // Faktor
+    int overhang_slowdown;           // überstehende Wände langsamer drucken
+    double overhang_speed[5];        // bei 25, 50, 75, 100 % Überstand und ganz in der Luft; 0 = nicht bremsen
+    double overhang_fan_speed;       // 0…1, <0 = Lüfter nicht ändern
+    double overhang_fan_threshold;   // Überstand (0…1), ab dem dieser Lüfterwert gilt
+    double elephant_foot;            // mm, um die die erste Schicht eingerückt wird
 
     // Kennungen für Bambu-Drucker (leer lassen für generische Drucker)
     char filament_type[16];        // z. B. "PLA"

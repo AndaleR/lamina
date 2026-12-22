@@ -87,6 +87,11 @@ extern "C" void sl_settings_default(sl_settings* s) {
     s->retract_length = 0.8; s->retract_speed = 30; s->retract_min_travel = 1.0; s->z_hop = 0.4;
     s->wipe_distance = 2.0;
     s->flow_ratio = 0.98;
+    s->bridge_speed = 50; s->bridge_flow = 1; s->overhang_slowdown = 1;
+    s->overhang_speed[0] = 0; s->overhang_speed[1] = 50; s->overhang_speed[2] = 30;
+    s->overhang_speed[3] = 10; s->overhang_speed[4] = 10;
+    s->overhang_fan_speed = 1.0; s->overhang_fan_threshold = 0.5;
+    s->elephant_foot = 0.15;
     std::snprintf(s->filament_type, sizeof s->filament_type, "%s", "PLA");
 }
 
@@ -391,6 +396,8 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     done = 0;
     const size_t n2 = layers.size();
     if (groupSlice.empty()) {
+        parallelFor(n2, [&](size_t li) { findInternal(layers, li, st); }, sl->cancel);
+        if (sl->cancel) return SL_RUN_CANCELLED;
         parallelFor(n2, [&](size_t li) {
             generateLayerPaths(layers, li, st);
             for (auto& tp : layers[li].paths) tp.filament = groups.empty() ? 0 : groups.front();
@@ -406,8 +413,10 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
                 gl[li].z = layers[li].z; gl[li].h = layers[li].h; gl[li].w = layers[li].w;
                 gl[li].slice = std::move(groupSlice[g][li]);
             }
+            parallelFor(n2, [&](size_t li) { findInternal(gl, li, st); }, sl->cancel);
+            if (sl->cancel) return SL_RUN_CANCELLED;
             parallelFor(n2, [&](size_t li) {
-                generateLayerPaths(gl, li, st, PART_MODEL);
+                generateLayerPaths(gl, li, st, PART_MODEL, &layers);
                 setP(0.50, 0.35, static_cast<double>(++done) / (n2 * groups.size()));
             }, sl->cancel);
             for (size_t li = 0; li < n2; ++li)
@@ -503,6 +512,26 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             pi.type = tp.type;
             pi.closed = tp.closed ? 1 : 0;
             pi.filament = tp.filament;
+            if (!tp.grade.empty()) {
+                // Wand mit Überhängen: in Stücke gleicher Art teilen, damit die Vorschau sie färben kann
+                const size_t n = tp.pts.size(), segs = tp.closed ? n : n - 1;
+                auto kind = [&](size_t k) { return tp.grade[k] >= 6 ? SL_PATH_OVERHANG : tp.type; };
+                for (size_t k = 0; k < segs;) {
+                    size_t e = k + 1;
+                    while (e < segs && kind(e) == kind(k)) ++e;
+                    pi.first_point = static_cast<uint32_t>(pts.size() / 2);
+                    pi.point_count = static_cast<uint32_t>(e - k + 1);
+                    pi.type = kind(k);
+                    pi.closed = 0;
+                    for (size_t q = k; q <= e; ++q) {
+                        pts.push_back(static_cast<float>(toMM(tp.pts[q % n].x)));
+                        pts.push_back(static_cast<float>(toMM(tp.pts[q % n].y)));
+                    }
+                    info.push_back(pi);
+                    k = e;
+                }
+                continue;
+            }
             for (const auto& p : tp.pts) {
                 pts.push_back(static_cast<float>(toMM(p.x)));
                 pts.push_back(static_cast<float>(toMM(p.y)));
@@ -510,7 +539,7 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             info.push_back(pi);
         }
         // Speicher sparen: Geometrie wird nicht mehr gebraucht
-        layers[li].slice.clear(); layers[li].slice.shrink_to_fit();
+        layers[li].slice.clear(); layers[li].slice.shrink_to_fit(); layers[li].internal.clear();
         layers[li].overhang.clear(); layers[li].support.clear(); layers[li].supportIface.clear();
         layers[li].paths.clear(); layers[li].paths.shrink_to_fit();
     }
