@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -212,9 +213,6 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
 
         const sl_package_info def = {};
         const sl_package_info& in = info ? *info : def;
-        const std::string ftype = xmlEscape(in.filament_type ? in.filament_type : "PLA");
-        const std::string fcolor = xmlEscape(in.filament_color ? in.filament_color : "#FFFFFF");
-        const std::string tray = xmlEscape(in.filament_tray_id ? in.filament_tray_id : "");
         const double nd = in.nozzle_diameter > 0 ? in.nozzle_diameter : 0.4;
         const std::string bedType = xmlEscape(in.bed_type && in.bed_type[0] ? in.bed_type : "textured_plate");
         const std::string rawName = in.object_name && in.object_name[0] ? in.object_name : "Lamina";
@@ -227,6 +225,51 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
         }
         char buf[4096];
 
+        // Filamente: eines aus den Einzelangaben oder die ganze Liste
+        std::vector<sl_package_filament> fils;
+        if (in.filaments && in.filament_count > 1)
+            fils.assign(in.filaments, in.filaments + in.filament_count);
+        else
+            fils.push_back({in.filament_type ? in.filament_type : "PLA", in.filament_color ? in.filament_color : "#FFFFFF",
+                            in.filament_tray_id ? in.filament_tray_id : "", in.filament_m, in.filament_g});
+        const size_t nf = fils.size();
+        auto repeat = [&](const char* v, const char* sep) {
+            std::string t;
+            for (size_t i = 0; i < nf; ++i) { if (i) t += sep; t += v; }
+            return t;
+        };
+        std::string colorList, idList, sequence, nozzleSequence;
+        for (size_t i = 0; i < nf; ++i) {
+            if (i) { colorList += ","; idList += ","; }
+            colorList += "\"" + xmlEscape(fils[i].color) + "\"";
+            idList += std::to_string(i);
+        }
+        if (nf > 1 && in.filament_sequence && in.filament_sequence_count > 0) {
+            for (size_t i = 0; i < in.filament_sequence_count; ++i) {
+                if (i) { sequence += ","; nozzleSequence += ","; }
+                sequence += std::to_string(in.filament_sequence[i] + 1);
+                nozzleSequence += "0";
+            }
+        } else {
+            sequence = "1";
+            nozzleSequence = "0";
+        }
+        // Welche Filamente in welchen Schichten (gleiche Kombinationen zusammengefasst)
+        std::map<std::vector<int>, std::vector<std::pair<int, int>>> layerLists;
+        for (int l = 0; l < in.layer_count; ++l) {
+            std::vector<int> key;
+            if (nf > 1 && in.layer_masks) {
+                for (size_t f = 0; f < nf; ++f) if (in.layer_masks[l] & (1u << f)) key.push_back(static_cast<int>(f));
+                if (key.empty()) continue;
+            } else {
+                key.push_back(0);
+            }
+            auto& ranges = layerLists[key];
+            if (!ranges.empty() && ranges.back().second == l - 1) ranges.back().second = l;
+            else ranges.push_back({l, l});
+        }
+        if (layerLists.empty()) layerLists[{0}].push_back({0, 0});
+
         // Metadata/model_settings.config + Verweis auf den G-Code
         z.add("Metadata/model_settings.config",
               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -236,8 +279,8 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
               "    <metadata key=\"plater_name\" value=\"\"/>\n"
               "    <metadata key=\"locked\" value=\"false\"/>\n"
               "    <metadata key=\"filament_map_mode\" value=\"Auto For Flush\"/>\n"
-              "    <metadata key=\"filament_maps\" value=\"1\"/>\n"
-              "    <metadata key=\"filament_volume_maps\" value=\"0\"/>\n"
+              "    <metadata key=\"filament_maps\" value=\"" + repeat("1", " ") + "\"/>\n"
+              "    <metadata key=\"filament_volume_maps\" value=\"" + repeat("0", " ") + "\"/>\n"
               "    <metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/>\n"
               "    <metadata key=\"pattern_bbox_file\" value=\"Metadata/plate_1.json\"/>\n"
               "  </plate>\n"
@@ -253,16 +296,18 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
         std::snprintf(buf, sizeof buf,
                       "{\"bbox_all\":[%.4f,%.4f,%.4f,%.4f],\"bbox_objects\":[{\"area\":%.2f,"
                       "\"bbox\":[%.4f,%.4f,%.4f,%.4f],\"id\":1,\"layer_height\":0.2,\"name\":\"%s\"}],"
-                      "\"bed_type\":\"%s\",\"filament_colors\":[\"%s\"],\"filament_ids\":[0],"
+                      "\"bed_type\":\"%s\",\"filament_colors\":[%s],\"filament_ids\":[%s],"
                       "\"first_extruder\":0,\"first_layer_time\":%.3f,\"is_seq_print\":false,"
                       "\"nozzle_diameter\":%.1f,\"version\":2}",
                       in.bbox_min_x, in.bbox_min_y, in.bbox_max_x, in.bbox_max_y,
                       (in.bbox_max_x - in.bbox_min_x) * (in.bbox_max_y - in.bbox_min_y),
                       in.bbox_min_x, in.bbox_min_y, in.bbox_max_x, in.bbox_max_y,
-                      jsonName.c_str(), bedType.c_str(), fcolor.c_str(), in.first_layer_time_s, nd);
+                      jsonName.c_str(), bedType.c_str(), colorList.c_str(), idList.c_str(),
+                      in.first_layer_time_s, nd);
         z.add("Metadata/plate_1.json", buf);
         z.add("Metadata/filament_sequence.json",
-              "{\"plate_1\":{\"nozzle_sequence\":[0],\"optimal_assignment\":[0],\"sequence\":[1]}}");
+              "{\"plate_1\":{\"nozzle_sequence\":[" + nozzleSequence + "],\"optimal_assignment\":[" + repeat("0", ",") +
+              "],\"sequence\":[" + sequence + "]}}");
 
         if (in.project_settings_json && in.project_settings_json[0])
             z.add("Metadata/project_settings.config", std::string(in.project_settings_json), true);
@@ -289,26 +334,40 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
                       "    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n"
                       "    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n"
                       "    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n"
-                      "    <metadata key=\"filament_maps\" value=\"1\"/>\n"
+                      "    <metadata key=\"filament_maps\" value=\"%s\"/>\n"
                       "    <metadata key=\"limit_filament_maps\" value=\"%s\"/>\n"
-                      "    <object identify_id=\"1\" name=\"%s\" skipped=\"false\" />\n"
-                      "    <filament id=\"1\" tray_info_idx=\"%s\" type=\"%s\" color=\"%s\" used_m=\"%.2f\" "
-                      "used_g=\"%.2f\" group_id=\"0\" nozzle_diameter=\"%.2f\" volume_type=\"Standard\" "
-                      "used_for_object=\"true\" used_for_support=\"%s\" directly_used=\"true\" "
-                      "total_load_time=\"0.00\" total_unload_time=\"0.00\"/>\n"
-                      "    <nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"%.1f\" volume_type=\"Standard\"/>\n"
-                      "    <layer_filament_lists>\n"
-                      "      <layer_filament_list filament_list=\"0\" layer_ranges=\"0 %d\" />\n"
-                      "    </layer_filament_lists>\n"
-                      "  </plate>\n",
+                      "    <object identify_id=\"1\" name=\"%s\" skipped=\"false\" />\n",
                       in.dual_nozzle ? (std::to_string(nd).substr(0, 3) + "," + std::to_string(nd).substr(0, 3)).c_str()
                                      : std::to_string(nd).substr(0, 3).c_str(),
                       static_cast<int>(in.print_time_s), in.filament_g, in.first_layer_time_s,
                       in.support_used ? "true" : "false",
-                      in.dual_nozzle ? "2" : "1",
-                      objName.c_str(), tray.c_str(), ftype.c_str(), fcolor.c_str(), in.filament_m, in.filament_g, nd,
-                      in.support_used ? "true" : "false", nd, std::max(0, in.layer_count - 1));
+                      repeat("1", " ").c_str(), repeat(in.dual_nozzle ? "2" : "1", " ").c_str(), objName.c_str());
         plate += buf;
+        for (size_t f = 0; f < nf; ++f) {
+            std::snprintf(buf, sizeof buf,
+                          "    <filament id=\"%d\" tray_info_idx=\"%s\" type=\"%s\" color=\"%s\" used_m=\"%.2f\" "
+                          "used_g=\"%.2f\" group_id=\"0\" nozzle_diameter=\"%.2f\" volume_type=\"Standard\" "
+                          "used_for_object=\"true\" used_for_support=\"%s\" directly_used=\"true\" "
+                          "total_load_time=\"0.00\" total_unload_time=\"0.00\"/>\n",
+                          static_cast<int>(f + 1), xmlEscape(fils[f].tray_id).c_str(), xmlEscape(fils[f].type).c_str(),
+                          xmlEscape(fils[f].color).c_str(), fils[f].used_m, fils[f].used_g, nd,
+                          in.support_used && f == 0 ? "true" : "false");
+            plate += buf;
+        }
+        std::snprintf(buf, sizeof buf,
+                      "    <nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"%.1f\" volume_type=\"Standard\"/>\n", nd);
+        plate += buf;
+        plate += "    <layer_filament_lists>\n";
+        for (const auto& [key, ranges] : layerLists) {
+            std::string list, rng;
+            for (int f : key) { if (!list.empty()) list += " "; list += std::to_string(f); }
+            for (const auto& q : ranges) {
+                if (!rng.empty()) rng += ",";
+                rng += std::to_string(q.first) + " " + std::to_string(q.second);
+            }
+            plate += "      <layer_filament_list filament_list=\"" + list + "\" layer_ranges=\"" + rng + "\" />\n";
+        }
+        plate += "    </layer_filament_lists>\n  </plate>\n";
         z.add("Metadata/slice_info.config",
               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
               "<config>\n"

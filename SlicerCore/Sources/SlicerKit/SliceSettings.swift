@@ -72,6 +72,9 @@ public struct SliceSettings: Codable, Equatable, Sendable {
     public var maxVolumetricSpeed = 21.0
     public var flowRatio = 0.98
 
+    /// Weitere Filamente für mehrfarbige Drucke
+    public var extraFilaments: [ExtraFilament] = []
+
     // Geschwindigkeiten (mm/s)
     public var speedOuterWall = 200.0, speedInnerWall = 300.0
     public var speedSparseInfill = 270.0, speedSolidInfill = 250.0
@@ -137,6 +140,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         s.fanMinSpeed = d(.fanMinSpeed, s.fanMinSpeed); s.fanCoolingLayerTime = d(.fanCoolingLayerTime, s.fanCoolingLayerTime)
         s.minLayerTime = d(.minLayerTime, s.minLayerTime); s.minPrintSpeed = d(.minPrintSpeed, s.minPrintSpeed)
         s.maxVolumetricSpeed = d(.maxVolumetricSpeed, s.maxVolumetricSpeed); s.flowRatio = d(.flowRatio, s.flowRatio)
+        s.extraFilaments = d(.extraFilaments, s.extraFilaments)
         s.speedOuterWall = d(.speedOuterWall, s.speedOuterWall); s.speedInnerWall = d(.speedInnerWall, s.speedInnerWall)
         s.speedSparseInfill = d(.speedSparseInfill, s.speedSparseInfill)
         s.speedSolidInfill = d(.speedSolidInfill, s.speedSolidInfill)
@@ -183,6 +187,7 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         let oldFilament = filamentTitle
         let oldFilamentKey = filamentProfile
         let oldProcessTitle = processTitle
+        let printerChanged = printerModel != m.name
         printerModel = m.name
         self.nozzle = v.nozzle
         if !m.supports(bedType) { bedType = BedType(rawValue: m.defaultBedType) ?? .texturedPEI }
@@ -214,6 +219,16 @@ public struct SliceSettings: Codable, Equatable, Sendable {
         }
         let pla = v.filaments.first { $0.hasPrefix("Bambu PLA Basic") }
         applyFilament(sameFilament ?? pla ?? v.defaultFilament)
+
+        // weitere Filamente auf Profile des neuen Druckers umstellen
+        extraFilaments = extraFilaments.map { old in
+            var e = old
+            if !profiles.isFilament(e.profile, availableIn: v) {
+                e.profile = v.filaments.first { BambuProfiles.title($0) == old.title } ?? pla ?? v.defaultFilament
+            }
+            if printerChanged { e.tray = nil }
+            return e
+        }
     }
 
     /// Übernimmt Qualität, Wände, Infill und Geschwindigkeiten eines Prozessprofils.

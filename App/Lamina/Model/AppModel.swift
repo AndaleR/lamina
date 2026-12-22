@@ -38,6 +38,12 @@ final class AppModel {
     var onlyCurrentLayer = false
     var showModelsInPreview = false
     var hiddenKinds: Set<PathKind> = []
+    /// Vorschau nach Filamentfarbe statt nach Linientyp (nur bei mehreren Filamenten)
+    var previewByFilament = true
+    /// Farbwechsel ab einer Höhe (gilt für alle Objekte auf der Platte)
+    var colorChanges: [ColorChange] = [] {
+        didSet { if colorChanges != oldValue { invalidateResult() } }
+    }
 
     var alertMessage: String?
     /// Erhöhen, um die Kamera zurückzusetzen
@@ -150,7 +156,7 @@ final class AppModel {
 
     /// Prüft vor dem Druckstart, ob die Filamentquelle zum Drucker passt.
     /// Gibt einen Grund zurück, wenn nicht gedruckt werden soll.
-    func checkBeforePrint() async -> String? {
+    func checkBeforePrint(_ plan: FilamentPlan) async -> String? {
         guard let p = printer else { return nil }
         let toolRack = p.source == .ams && p.amsUnit == AMSTray.toolRackId
         if printerIsToolChanger {
@@ -162,6 +168,7 @@ final class AppModel {
                 return "Beim \(name) bitte unter Profil → Filament „Vom Drucker lesen“ tippen und das PrintTool (T1–T7) auswählen. Der Druck wurde nicht gestartet."
             }
         }
+        if plan.isMulti || plan.used.first?.index != 0 { return await checkFilaments(plan, p) }
         guard let st = try? await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode) else {
             return nil // Prüfung nicht möglich: nicht blockieren
         }
@@ -184,6 +191,102 @@ final class AppModel {
                 " Bitte unter Profil → Filament das richtige Fach antippen. Der Druck wurde nicht gestartet."
         }
         return nil
+    }
+
+    /// Fächer des Druckauftrags, ein Eintrag je Filament; nil = ein Filament ohne Zuordnung
+    func trays(for plan: FilamentPlan) -> [TrayRef?] {
+        plan.used.map { u in
+            u.index == 0 ? printer?.trayRef
+                : (settings.extraFilaments.indices.contains(u.index - 1) ? settings.extraFilaments[u.index - 1].tray : nil)
+        }
+    }
+
+    /// Prüfung für Drucke, die weitere Filamente verwenden
+    private func checkFilaments(_ plan: FilamentPlan, _ p: BambuPrinterConfig) async -> String? {
+        let refs = trays(for: plan)
+        for (i, r) in refs.enumerated() where r == nil {
+            return "Für das Filament „\(plan.used[i].settings.filamentTitle)“ ist noch kein Fach gewählt. Bitte unter Profil → Weitere Filamente zuordnen. Der Druck wurde nicht gestartet."
+        }
+        let trays = refs.compactMap { $0 }
+        if plan.isMulti {
+            if trays.contains(where: \.isExternal) {
+                return "Bei mehreren Filamenten müssen alle im AMS liegen; die externe Spule kann der Drucker nicht selbst wechseln. Bitte unter Profil → Filament ein AMS-Fach wählen. Der Druck wurde nicht gestartet."
+            }
+            if Set(trays).count < trays.count {
+                return "Zwei Filamente sind demselben Fach zugeordnet. Bitte unter Profil → Filament verschiedene Fächer wählen. Der Druck wurde nicht gestartet."
+            }
+        }
+        guard let st = try? await BambuLANClient.statusWithTrays(config: p, accessCode: accessCode), !st.trays.isEmpty else {
+            return plan.isMulti && p.connection != .bambuddyVirtual
+                ? "Die Filamentfächer konnten nicht gelesen werden. Mehrfarbige Drucke startet Lamina nur, wenn die Belegung geprüft ist."
+                : nil
+        }
+        printerTrays = st.trays.filter { !$0.isEmpty }
+        printerTraysRaw = st.rawTrays
+        for (i, r) in trays.enumerated() where !r.isExternal {
+            let s = plan.used[i].settings
+            guard let t = st.trays.first(where: { $0.ref == r }), !t.isEmpty else {
+                return "Im Fach \(r.shortTitle) (\(s.filamentTitle)) meldet der Drucker kein Filament. Der Druck wurde nicht gestartet."
+            }
+            let a = t.type.uppercased(), b = s.filamentType.uppercased()
+            if plan.isMulti, !a.isEmpty, !a.hasPrefix(b), !b.hasPrefix(a) {
+                return "Im Fach \(r.shortTitle) liegt \(t.type), geslicet wurde aber mit \(s.filamentType). Der Druck wurde nicht gestartet."
+            }
+            if plan.isMulti, let e = t.extruder, e == 1 {
+                return "Das Fach \(r.shortTitle) gehört zur zweiten Düse. Lamina druckt mehrfarbig bisher nur über die Hauptdüse. Der Druck wurde nicht gestartet."
+            }
+        }
+        return nil
+    }
+
+    // MARK: Weitere Filamente
+
+    var filamentCount: Int { settings.extraFilaments.count + 1 }
+
+    func filamentColor(_ i: Int) -> String {
+        i > 0 && settings.extraFilaments.indices.contains(i - 1) ? settings.extraFilaments[i - 1].color : settings.filamentColor
+    }
+
+    func filamentName(_ i: Int) -> String {
+        i > 0 && settings.extraFilaments.indices.contains(i - 1)
+            ? "\(i + 1) · \(settings.extraFilaments[i - 1].title)" : "1 · \(settings.filamentTitle)"
+    }
+
+    func addFilament(profile: String, color: String?, tray: TrayRef? = nil) {
+        guard filamentCount < 16 else { return }
+        settings.extraFilaments.append(ExtraFilament(profile: profile, color: color ?? "#FFFFFF", tray: tray))
+    }
+
+    /// Weiteres Filament aus einem Fach des Druckers
+    func addFilament(from t: AMSTray) {
+        guard let v = settings.printerModelInfo?.variant(settings.nozzle) else { return }
+        let profile = BambuProfiles.shared.filamentProfile(trayInfoIdx: t.trayInfoIdx, type: t.type, variant: v)
+        guard let profile else {
+            filamentSyncMessage = "\(t.shortTitle): kein passendes Profil gefunden. Bitte das Filament aus den Profilen hinzufügen."
+            return
+        }
+        addFilament(profile: profile, color: t.colorHex, tray: t.ref)
+    }
+
+    func removeFilament(_ i: Int) {
+        guard i > 0, settings.extraFilaments.indices.contains(i - 1) else { return }
+        settings.extraFilaments.remove(at: i - 1)
+        for o in objects {
+            if o.filament == i { o.filament = 0 } else if o.filament > i { o.filament -= 1 }
+        }
+        colorChanges = colorChanges.compactMap { c in
+            if c.filament == i { return nil }
+            var n = c
+            if n.filament > i { n.filament -= 1 }
+            return n
+        }
+        invalidateResult()
+    }
+
+    func addColorChange(z: Double, filament: Int? = nil) {
+        colorChanges.removeAll { abs($0.z - z) < 0.01 }
+        colorChanges.append(ColorChange(z: z, filament: filament ?? min(1, filamentCount - 1)))
+        colorChanges.sort { $0.z < $1.z }
     }
 
     /// Liest die Filamentfächer (Material und Farbe) vom Drucker
@@ -438,6 +541,7 @@ final class AppModel {
     func deleteAll() {
         objects.removeAll()
         selectedID = nil
+        colorChanges = []
         invalidateResult()
     }
 
@@ -486,8 +590,9 @@ final class AppModel {
 
     func slice() {
         guard !objects.isEmpty, !isSlicing else { return }
-        let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform) }
+        let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform, filament: $0.filament) }
         let settings = self.settings
+        let changes = colorChanges
         let job = SliceJob()
         self.job = job
         sliceState = .slicing(0)
@@ -502,7 +607,7 @@ final class AppModel {
 
         Task { [weak self] in
             do {
-                let r = try await job.run(objects: objs, settings: settings)
+                let r = try await job.run(objects: objs, settings: settings, colorChanges: changes)
                 guard let self, self.job === job else { return }
                 self.result = r
                 self.resultIsStale = false
@@ -539,7 +644,9 @@ final class AppModel {
     }
 
     func resetSettings() {
-        settings = SliceSettings.standard(printer: settings.printerModel, nozzle: settings.nozzle)
+        var s = SliceSettings.standard(printer: settings.printerModel, nozzle: settings.nozzle)
+        s.extraFilaments = settings.extraFilaments
+        settings = s
     }
 
     /// Prüft die G-Code-Vorlagen vor dem Slicen (Fehler erscheinen sonst erst im Kern)

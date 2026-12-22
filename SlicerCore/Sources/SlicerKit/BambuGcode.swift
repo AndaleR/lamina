@@ -10,6 +10,7 @@ public struct GcodeContext: Sendable {
     public var timeLapse = ""
     public var filamentStart = ""
     public var filamentEnd = ""
+    public var filamentChange = ""
     public var machineLimits = ""
     public var spaghettiDetector = false
     public init() {}
@@ -103,10 +104,14 @@ extension ResolvedProfile {
     }
 
     /// Vorlagen und Variablen für den Slice-Kern
-    public func gcodeContext(for s: SliceSettings) -> GcodeContext {
+    public func gcodeContext(for s: SliceSettings) -> GcodeContext { gcodeContext(for: [s]) }
+
+    /// Mehrere Filamente: das erste liefert Drucker- und Prozesswerte
+    func gcodeContext(for all: [SliceSettings]) -> GcodeContext {
         var c = GcodeContext()
+        guard let s = all.first else { return c }
         var lines: [String] = []
-        for (k, v) in templateValues(s) {
+        for (k, v) in templateValues(all) {
             if v.contains(where: { $0.contains("\n") || $0.contains("\t") }) { continue }
             lines.append(k + "\t" + v.joined(separator: "\u{1F}"))
         }
@@ -119,6 +124,7 @@ extension ResolvedProfile {
         // Werkzeugwechsler (P3C, H3C): Bambu Studio ordnet das virtuelle Werkzeug 0 automatisch zu
         if machine("handle_hotend_as_extruder") == "1" { c.filamentStart += "\n;VT0 H-1" }
         c.filamentEnd = filamentEndTemplate
+        c.filamentChange = changeFilamentTemplate
         c.machineLimits = machineLimitsGcode
         c.spaghettiDetector = model.hasSpaghettiDetector
         return c

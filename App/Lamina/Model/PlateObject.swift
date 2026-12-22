@@ -10,6 +10,9 @@ final class PlateObject: Identifiable {
     var name: String
     let mesh: MeshModel
 
+    /// 0 = Hauptfilament, danach SliceSettings.extraFilaments
+    var filament = 0
+
     var position: SIMD2<Double>
     /// Drehung in Grad um X, Y, Z (Reihenfolge: X, dann Y, dann Z)
     var rotation: SIMD3<Double> = .zero { didSet { updateBase() } }
@@ -33,6 +36,7 @@ final class PlateObject: Identifiable {
         let o = PlateObject(name: name, mesh: mesh, position: position + SIMD2(10, 10))
         o.rotation = rotation
         o.scale = scale
+        o.filament = filament
         return o
     }
 

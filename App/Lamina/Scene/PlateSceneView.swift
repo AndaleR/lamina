@@ -38,6 +38,7 @@ final class SceneCoordinator: NSObject {
 
     private var builtResult: SliceResult? // starke Referenz, damit die Identität eindeutig bleibt
     private var builtHidden: Set<PathKind> = []
+    private var builtByFilament = false
     private var layerNodes: [SCNNode?] = []
     private var buildTask: Task<Void, Never>?
 
@@ -304,7 +305,7 @@ final class SceneCoordinator: NSObject {
 
             let fits = o.fits(bedX: s.bedSizeX, bedY: s.bedSizeY, maxZ: s.maxHeight)
             let mat = node.geometry?.firstMaterial
-            mat?.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: s.filamentColor)
+            mat?.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: model.filamentColor(o.filament))
                                          : UIColor(red: 0.85, green: 0.18, blue: 0.2, alpha: 1)
             mat?.emission.contents = (o.id == selected && !inPreview)
                 ? UIColor(red: 0.30, green: 0.12, blue: 0.0, alpha: 1) : UIColor.black
@@ -320,10 +321,12 @@ final class SceneCoordinator: NSObject {
             return
         }
         let hidden = model.hiddenKinds
-        if builtResult !== result || builtHidden != hidden {
+        let byFilament = model.previewByFilament && result.plan.isMulti
+        if builtResult !== result || builtHidden != hidden || builtByFilament != byFilament {
             clearPaths()
             builtResult = result
             builtHidden = hidden
+            builtByFilament = byFilament
             layerNodes = Array(repeating: nil, count: result.layerCount)
             startBuilding(result: result, hidden: hidden)
         }
@@ -348,6 +351,11 @@ final class SceneCoordinator: NSObject {
         let count = result.layerCount
         let width = Float(model.settings.lineWidth)
         let firstWidth = Float(model.settings.firstLayerLineWidth)
+        let filamentColors: [SIMD4<Float>]? = builtByFilament ? result.plan.used.map { u in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            SceneCoordinator.displayColor(hex: u.settings.filamentColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return SIMD4(Float(r), Float(g), Float(b), 1)
+        } : nil
         buildTask = Task { [weak self] in
             let batch = 12
             var start = 0
@@ -361,7 +369,7 @@ final class SceneCoordinator: NSObject {
                     range.map { li -> LayerLines in
                         let z = Float(result.layerZ(li))
                         let h = li == 0 ? z : z - Float(result.layerZ(li - 1))
-                        return SceneCoordinator.layerLines(result: result, layer: li, hidden: hidden,
+                        return SceneCoordinator.layerLines(result: result, layer: li, hidden: hidden, filamentColors: filamentColors,
                                                            ribbonWidth: ribbons ? (li == 0 ? firstWidth : width) : nil,
                                                            ribbonHeight: max(0.04, h))
                     }
@@ -469,11 +477,12 @@ final class SceneCoordinator: NSObject {
     }
 
     nonisolated static func layerLines(result: SliceResult, layer: Int, hidden: Set<PathKind>,
+                                       filamentColors: [SIMD4<Float>]? = nil,
                                        ribbonWidth: Float? = nil, ribbonHeight: Float = 0.2) -> LayerLines {
         var out = LayerLines()
         let z = Float(result.layerZ(layer))
         for path in result.paths(layer: layer) where !hidden.contains(path.kind) {
-            let c = color(for: path.kind)
+            let c = filamentColors.flatMap { $0.indices.contains(path.filament) ? $0[path.filament] : nil } ?? color(for: path.kind)
             let pts = path.points
             guard pts.count >= 2 else { continue }
             for k in 1..<pts.count {

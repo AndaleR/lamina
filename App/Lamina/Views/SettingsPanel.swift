@@ -10,6 +10,7 @@ struct SettingsPanel: View {
     @Bindable var model: AppModel
     @State private var showGcode = false
     @State private var showFilaments = false
+    @State private var addingFilament = false
     @State private var confirmReset = false
     /// Normal: was man pro Druck entscheidet. Experte: Feinabstimmung.
     @AppStorage("lamina.expertSettings") private var expert = false
@@ -22,6 +23,7 @@ struct SettingsPanel: View {
             printerCard
             qualityCard
             filamentCard
+            extraFilamentCard
             supportCard
 
             if expert { expertSections }
@@ -44,6 +46,12 @@ struct SettingsPanel: View {
         .sheet(isPresented: $showFilaments) {
             FilamentPicker(model: model)
                 .largeSheet()
+        }
+        .sheet(isPresented: $addingFilament) {
+            FilamentPicker(model: model, onPick: { c in
+                model.addFilament(profile: c.profile, color: c.color.hasPrefix("#") ? String(c.color.prefix(7)) : nil)
+            })
+            .largeSheet()
         }
         .confirmationDialog("Alle Werte auf das Profil „\(s.processTitle)“ mit „\(s.filamentTitle)“ zurücksetzen?",
                             isPresented: $confirmReset, titleVisibility: .visible) {
@@ -253,6 +261,80 @@ struct SettingsPanel: View {
         }
     }
 
+    // MARK: Weitere Filamente (mehrfarbig)
+
+    private var extraFilamentCard: some View {
+        // Fächer, die sich noch als weiteres Filament eignen
+        let used = Set(s.extraFilaments.compactMap(\.tray) + [model.printer?.trayRef].compactMap { $0 })
+        let free = model.printerTrays.filter { !$0.isExternal && $0.isKnownUnit && !$0.isToolRack && !used.contains($0.ref) }
+        return Card("Weitere Filamente", symbol: "swatchpalette") {
+            if s.supportsMulticolor {
+                Text(s.extraFilaments.isEmpty
+                     ? "Für mehrfarbige Drucke über das AMS: ein Filament pro Objekt oder Farbwechsel ab einer Höhe."
+                     : "Zuweisen im Tab „Objekte“: je Objekt oder als Farbwechsel nach Höhe.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Notice(text: "Mehrfarbiger Druck wird für dieses Druckermodell noch nicht unterstützt.")
+            }
+            ForEach(Array(s.extraFilaments.enumerated()), id: \.element.id) { i, e in
+                extraFilamentRow(i, e)
+            }
+            if s.supportsMulticolor {
+                HStack(spacing: 8) {
+                    if !free.isEmpty {
+                        Menu {
+                            ForEach(free) { t in
+                                Button("\(t.shortTitle) · \(t.materialName)") { model.addFilament(from: t) }
+                            }
+                        } label: { Label("Aus dem Drucker", systemImage: "tray.and.arrow.down") }
+                            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    }
+                    Button { addingFilament = true } label: { Label("Aus Profilen", systemImage: "plus") }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private func extraFilamentRow(_ i: Int, _ e: ExtraFilament) -> some View {
+        HStack(spacing: 10) {
+            ColorPicker("Farbe", selection: Binding(
+                get: { Color(hexString: e.color) ?? .gray },
+                set: { c in changeExtra(e.id) { $0.color = c.hexString } }), supportsOpacity: false)
+                .labelsHidden()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(i + 2) · \(e.title)").font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                Menu {
+                    ForEach(model.printerTrays.filter { !$0.isExternal && $0.isKnownUnit && !$0.isToolRack }) { t in
+                        Button("\(t.shortTitle) · \(t.materialName)") {
+                            changeExtra(e.id) { x in
+                                x.tray = t.ref
+                                if let hex = t.colorHex { x.color = hex }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(e.tray.map { "Fach \($0.shortTitle)" } ?? "Fach wählen")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(e.tray == nil ? Theme.warning : Theme.accent)
+                }
+                .disabled(model.printerTrays.isEmpty)
+            }
+            Spacer()
+            Button(role: .destructive) { model.removeFilament(i + 1) } label: { Image(systemName: "trash") }
+                .foregroundStyle(Theme.danger)
+        }
+        .padding(10)
+        .background(Theme.cardRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func changeExtra(_ id: UUID, _ change: (inout ExtraFilament) -> Void) {
+        guard let i = model.settings.extraFilaments.firstIndex(where: { $0.id == id }) else { return }
+        change(&model.settings.extraFilaments[i])
+    }
+
     /// Farbe wählen oder vom Drucker lesen
     private var filamentColorBinding: Binding<Color> {
         Binding(get: { Color(hexString: model.settings.filamentColor) ?? .gray },
@@ -373,6 +455,8 @@ struct SettingsPanel: View {
 
 private struct FilamentPicker: View {
     @Bindable var model: AppModel
+    /// nil = Hauptfilament ändern
+    var onPick: ((FilamentChoice) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var type = "Alle"
@@ -458,7 +542,7 @@ private struct FilamentPicker: View {
 
     private func row(_ c: FilamentChoice) -> some View {
         Button {
-            model.settings.applyFilament(c.profile)
+            if let onPick { onPick(c) } else { model.settings.applyFilament(c.profile) }
             dismiss()
         } label: {
             HStack(spacing: 12) {
@@ -473,7 +557,7 @@ private struct FilamentPicker: View {
                     Tag(text: c.source.rawValue, tint: c.source == .user ? Theme.success : Theme.info)
                 }
                 if !c.type.isEmpty { Tag(text: c.type) }
-                if c.profile == model.settings.filamentProfile {
+                if onPick == nil && c.profile == model.settings.filamentProfile {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
                 }
             }

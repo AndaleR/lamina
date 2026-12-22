@@ -14,6 +14,12 @@ using namespace sw;
 
 struct sl_slicer {
     std::vector<IndexedMesh> objects;
+    std::vector<int> objectFilament;                 // je Objekt
+    std::vector<std::pair<double, int>> colorChanges; // Höhe, Filament
+    FilamentSet filaments;
+    std::vector<uint32_t> layerMask;
+    double flushG = 0;
+    std::vector<double> usedG; // je Filament
     std::vector<Layer> layers;
     std::vector<std::vector<float>> previewPts;
     std::vector<std::vector<sl_path_info>> previewInfo;
@@ -191,9 +197,70 @@ extern "C" void sl_mesh_transformed_bounds(const sl_mesh* mesh, const double t[1
 
 extern "C" sl_slicer* sl_slicer_create(void) { return new sl_slicer(); }
 extern "C" void sl_slicer_destroy(sl_slicer* s) { delete s; }
-extern "C" void sl_slicer_clear_objects(sl_slicer* s) { s->objects.clear(); }
+extern "C" void sl_slicer_clear_objects(sl_slicer* s) {
+    s->objects.clear();
+    s->objectFilament.clear();
+    s->colorChanges.clear();
+}
 extern "C" void sl_slicer_add_object(sl_slicer* s, const sl_mesh* m, const double t[16]) {
     s->objects.push_back(buildIndexedMesh(m->m, t));
+    s->objectFilament.push_back(0);
+}
+extern "C" void sl_slicer_set_last_object_filament(sl_slicer* s, int f) {
+    if (!s->objectFilament.empty()) s->objectFilament.back() = std::max(0, f);
+}
+extern "C" void sl_slicer_add_color_change(sl_slicer* s, double z, int f) {
+    s->colorChanges.push_back({z, std::max(0, f)});
+    std::stable_sort(s->colorChanges.begin(), s->colorChanges.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+extern "C" void sl_slicer_set_filaments(sl_slicer* s, const sl_filament* f, int count,
+                                        const double* flush, const char* change) {
+    s->filaments = FilamentSet{};
+    count = std::clamp(count, 0, SL_MAX_FILAMENTS);
+    if (!f || count < 2) return;
+    for (int i = 0; i < count; ++i) {
+        Filament x;
+        x.p = f[i];
+        x.start = f[i].start_gcode ? f[i].start_gcode : "";
+        x.end = f[i].end_gcode ? f[i].end_gcode : "";
+        x.p.start_gcode = x.p.end_gcode = nullptr; // Texte sind kopiert
+        s->filaments.list.push_back(std::move(x));
+    }
+    s->filaments.flush.assign(static_cast<size_t>(count) * count, 0.0);
+    if (flush) for (size_t i = 0; i < s->filaments.flush.size(); ++i) s->filaments.flush[i] = std::max(0.0, flush[i]);
+    s->filaments.change = change ? change : "";
+}
+
+// Spülmenge wie FlushVolCalculator in Bambu Studio (Formel ohne die Messwert-Tabellen)
+extern "C" double sl_flush_volume(uint32_t from, uint32_t to, double nozzleVolume, int dual) {
+    struct C { double r, g, b, h, s, v, lum; };
+    auto conv = [](uint32_t c) {
+        C o{};
+        o.r = ((c >> 16) & 255) / 255.0; o.g = ((c >> 8) & 255) / 255.0; o.b = (c & 255) / 255.0;
+        const double mx = std::max({o.r, o.g, o.b}), mn = std::min({o.r, o.g, o.b}), d = mx - mn;
+        o.v = mx; o.s = mx > 0 ? d / mx : 0;
+        if (d > 0) {
+            if (mx == o.r) o.h = 60 * std::fmod((o.g - o.b) / d, 6.0);
+            else if (mx == o.g) o.h = 60 * ((o.b - o.r) / d + 2);
+            else o.h = 60 * ((o.r - o.g) / d + 4);
+            if (o.h < 0) o.h += 360;
+        }
+        o.lum = o.r * 0.3 + o.g * 0.59 + o.b * 0.11;
+        return o;
+    };
+    if (from == to) return 0;
+    const C a = conv(from), b = conv(to);
+    const double ra = a.h * kPi / 180, rb = b.h * kPi / 180;
+    double hs = std::min(1.2, std::hypot(std::cos(ra) * a.s * a.v - std::cos(rb) * b.s * b.v,
+                                         std::sin(ra) * a.s * a.v - std::sin(rb) * b.s * b.v));
+    double lumi;
+    if (b.lum >= a.lum) lumi = std::pow(b.lum - a.lum, 0.7) * 560;
+    else { lumi = (a.lum - b.lum) * 80; hs = std::min(0.67 * b.v + 0.33 * a.v, hs); }
+    const double hf = 230 * hs;
+    double vol = std::max(60.0, std::sqrt(hf * hf + lumi * lumi + hf * lumi)); // Dreieck mit 120°
+    if (dual && b.lum < 75.0 / 255.0) vol *= 1.3; // nach Dunkel
+    return std::min(900.0, vol + std::max(0.0, nozzleVolume));
 }
 extern "C" float sl_slicer_progress(const sl_slicer* s) { return s->progress.load(); }
 extern "C" void sl_slicer_cancel(sl_slicer* s) { s->cancel = true; }
@@ -233,6 +300,21 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     }
     const size_t n = layers.size();
 
+    // Mehrere Filamente: Objekte nach Filament gruppieren, jede Gruppe bekommt eigene Querschnitte
+    const bool multi = sl->filaments.multi();
+    const int nf = multi ? static_cast<int>(sl->filaments.list.size()) : 1;
+    for (int f : sl->objectFilament)
+        if (multi && f >= nf) { sl->error = "Einem Objekt ist ein Filament zugewiesen, das es nicht gibt."; return SL_RUN_ERROR; }
+    for (const auto& cc : sl->colorChanges)
+        if (multi && cc.second >= nf) { sl->error = "Ein Farbwechsel verweist auf ein Filament, das es nicht gibt."; return SL_RUN_ERROR; }
+    std::vector<int> groups; // verwendete Filamente der Objekte, aufsteigend
+    if (multi)
+        for (int f : sl->objectFilament)
+            if (std::find(groups.begin(), groups.end(), f) == groups.end()) groups.push_back(f);
+    std::sort(groups.begin(), groups.end());
+    std::vector<std::vector<Paths64>> groupSlice; // [gruppe][schicht], nur bei mehreren Gruppen
+    if (groups.size() > 1) groupSlice.assign(groups.size(), std::vector<Paths64>(n));
+
     std::vector<double> planes(n);
     for (size_t li = 0; li < n; ++li) planes[li] = layers[li].z - layers[li].h * 0.5;
 
@@ -259,12 +341,27 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     parallelFor(n, [&](size_t li) {
         const double zc = layers[li].z - layers[li].h * 0.5;
         Paths64 all;
+        auto clean = [](Paths64 u) {
+            u = SimplifyPaths(u, 0.01 * SCALE);
+            Paths64 r;
+            for (auto& p : u)
+                if (std::fabs(Area(p)) > 0.01 * SCALE * SCALE && p.size() >= 3) r.push_back(std::move(p));
+            return r;
+        };
+        std::vector<Paths64> perGroup(groupSlice.size());
         for (size_t oi = 0; oi < sl->objects.size(); ++oi) {
             if (buckets[oi][li].empty()) continue;
             Paths64 loops = sliceMesh(sl->objects[oi], buckets[oi][li], zc);
             Paths64 u = Union(loops, FillRule::EvenOdd);
             all.insert(all.end(), u.begin(), u.end());
+            // Überlappen sich Objekte verschiedener Farbe, gewinnt das spätere (nicht doppelt drucken)
+            for (size_t g = 0; g < perGroup.size(); ++g) {
+                if (groups[g] == sl->objectFilament[oi]) perGroup[g].insert(perGroup[g].end(), u.begin(), u.end());
+                else if (!perGroup[g].empty()) perGroup[g] = Difference(Union(perGroup[g], FillRule::NonZero), u, FillRule::NonZero);
+            }
         }
+        for (size_t g = 0; g < perGroup.size(); ++g)
+            groupSlice[g][li] = clean(Union(perGroup[g], FillRule::NonZero));
         Paths64 u = Union(all, FillRule::NonZero);
         u = SimplifyPaths(u, 0.01 * SCALE);
         Paths64 cleaned;
@@ -287,11 +384,59 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     // 3) Werkzeugwege
     done = 0;
     const size_t n2 = layers.size();
-    parallelFor(n2, [&](size_t li) {
-        generateLayerPaths(layers, li, st);
-        setP(0.50, 0.35, static_cast<double>(++done) / n2);
-    }, sl->cancel);
-    if (sl->cancel) return SL_RUN_CANCELLED;
+    if (groupSlice.empty()) {
+        parallelFor(n2, [&](size_t li) {
+            generateLayerPaths(layers, li, st);
+            for (auto& tp : layers[li].paths) tp.filament = groups.empty() ? 0 : groups.front();
+            setP(0.50, 0.35, static_cast<double>(++done) / n2);
+        }, sl->cancel);
+        if (sl->cancel) return SL_RUN_CANCELLED;
+    } else {
+        // Skirt, Brim und Stützen gemeinsam (Filament 0), Modelle je Filament
+        parallelFor(n2, [&](size_t li) { generateLayerPaths(layers, li, st, PART_BASE); }, sl->cancel);
+        for (size_t g = 0; g < groups.size() && !sl->cancel; ++g) {
+            std::vector<Layer> gl(n2);
+            for (size_t li = 0; li < n2; ++li) {
+                gl[li].z = layers[li].z; gl[li].h = layers[li].h; gl[li].w = layers[li].w;
+                gl[li].slice = std::move(groupSlice[g][li]);
+            }
+            parallelFor(n2, [&](size_t li) {
+                generateLayerPaths(gl, li, st, PART_MODEL);
+                setP(0.50, 0.35, static_cast<double>(++done) / (n2 * groups.size()));
+            }, sl->cancel);
+            for (size_t li = 0; li < n2; ++li)
+                for (auto& tp : gl[li].paths) {
+                    tp.filament = groups[g];
+                    layers[li].paths.push_back(std::move(tp));
+                }
+        }
+        if (sl->cancel) return SL_RUN_CANCELLED;
+    }
+
+    // Farbwechsel ab Höhe, danach je Schicht so ordnen, dass möglichst selten gewechselt wird
+    if (multi) {
+        int current = 0;
+        for (size_t li = 0; li < n2; ++li) {
+            Layer& L = layers[li];
+            int over = -1;
+            for (const auto& cc : sl->colorChanges)
+                if (cc.first > 1e-6 && L.z - L.h >= cc.first - 1e-4) over = cc.second;
+            if (over >= 0) for (auto& tp : L.paths) tp.filament = over;
+            const int cur = current;
+            std::stable_sort(L.paths.begin(), L.paths.end(), [&](const ToolPath& a, const ToolPath& b) {
+                auto key = [&](int f) { return f == cur ? -1 : f; };
+                return key(a.filament) < key(b.filament);
+            });
+            if (!L.paths.empty()) current = L.paths.back().filament;
+        }
+        if (layers.front().paths.empty() || layers.front().paths.front().filament != 0) {
+            sl->error = "Die erste Schicht muss mit dem ersten Filament beginnen.";
+            return SL_RUN_ERROR;
+        }
+    }
+    sl->layerMask.assign(n2, 0);
+    for (size_t li = 0; li < n2; ++li)
+        for (const auto& tp : layers[li].paths) sl->layerMask[li] |= 1u << tp.filament;
 
     // Bett-Grenzen prüfen
     {
@@ -307,9 +452,20 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     }
 
     // 4) G-Code
-    sl->gcode = generateGcode(layers, st, startG, endG, sl->context, sl->stats);
+    sl->gcode = generateGcode(layers, st, startG, endG, sl->context, sl->filaments, sl->stats);
     const double r = st.filament_diameter * 0.5;
-    sl->filamentG = sl->stats.filament_mm * kPi * r * r / 1000.0 * st.filament_density;
+    const double cm3 = kPi * r * r / 1000.0;
+    if (multi) {
+        sl->usedG.assign(nf, 0);
+        for (int f = 0; f < nf; ++f) {
+            const double dens = sl->filaments.list[f].p.density;
+            sl->usedG[f] = sl->stats.usedMM[f] * cm3 * dens;
+            sl->filamentG += sl->usedG[f];
+            sl->flushG += sl->stats.flushMM[f] * cm3 * dens;
+        }
+    } else {
+        sl->filamentG = sl->stats.filament_mm * cm3 * st.filament_density;
+    }
     setP(0.85, 0.10, 1);
 
     // 5) Vorschau-Daten
@@ -324,6 +480,7 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
             pi.point_count = static_cast<uint32_t>(tp.pts.size());
             pi.type = tp.type;
             pi.closed = tp.closed ? 1 : 0;
+            pi.filament = tp.filament;
             for (const auto& p : tp.pts) {
                 pts.push_back(static_cast<float>(toMM(p.x)));
                 pts.push_back(static_cast<float>(toMM(p.y)));
@@ -348,6 +505,9 @@ extern "C" int sl_slicer_run(sl_slicer* sl, const sl_settings* st, const char* s
     sl->warnings.clear();
     sl->stats = {};
     sl->filamentG = 0;
+    sl->flushG = 0;
+    sl->usedG.clear();
+    sl->layerMask.clear();
     sl->progress = 0;
     sl->cancel = false;
     try {
@@ -421,3 +581,25 @@ extern "C" const char* sl_result_gcode(const sl_slicer* s, size_t* length) {
 extern "C" double sl_result_print_time(const sl_slicer* s) { return s->stats.time_s; }
 extern "C" double sl_result_filament_mm(const sl_slicer* s) { return s->stats.filament_mm; }
 extern "C" double sl_result_filament_g(const sl_slicer* s) { return s->filamentG; }
+
+extern "C" int sl_result_filament_count(const sl_slicer* s) {
+    return s->filaments.multi() ? static_cast<int>(s->filaments.list.size()) : 1;
+}
+extern "C" double sl_result_filament_used_mm(const sl_slicer* s, int f) {
+    return f >= 0 && f < static_cast<int>(s->stats.usedMM.size()) ? s->stats.usedMM[f] : 0;
+}
+extern "C" double sl_result_filament_used_g(const sl_slicer* s, int f) {
+    if (!s->filaments.multi()) return f == 0 ? s->filamentG : 0;
+    return f >= 0 && f < static_cast<int>(s->usedG.size()) ? s->usedG[f] : 0;
+}
+extern "C" double sl_result_flush_g(const sl_slicer* s) { return s->flushG; }
+extern "C" int sl_result_filament_changes(const sl_slicer* s) {
+    return std::max(0, static_cast<int>(s->stats.sequence.size()) - 1);
+}
+extern "C" uint32_t sl_result_layer_filament_mask(const sl_slicer* s, int l) {
+    return l >= 0 && l < static_cast<int>(s->layerMask.size()) ? s->layerMask[l] : 0;
+}
+extern "C" const int* sl_result_filament_sequence(const sl_slicer* s, size_t* count) {
+    if (count) *count = s->stats.sequence.size();
+    return s->stats.sequence.data();
+}

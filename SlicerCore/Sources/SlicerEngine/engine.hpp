@@ -39,6 +39,7 @@ struct ToolPath {
     int type = SL_PATH_OUTER_WALL;
     bool closed = false;
     Path64 pts;
+    int filament = 0;
 };
 
 struct Layer {
@@ -54,7 +55,23 @@ struct Layer {
 
 struct GcodeStats {
     double time_s = 0;
-    double filament_mm = 0;
+    double filament_mm = 0;      // gesamt, mit Spülen
+    std::vector<double> usedMM;  // je Filament, mit Spülen
+    std::vector<double> flushMM; // je Filament, nur Spülen
+    std::vector<int> sequence;   // geladene Filamente in Reihenfolge
+};
+
+struct Filament {
+    sl_filament p{};
+    std::string start, end;      // Vorlagen
+};
+
+// Filamente eines Drucks; leer = ein Filament aus sl_settings
+struct FilamentSet {
+    std::vector<Filament> list;
+    std::vector<double> flush;   // mm³, [alt * n + neu]
+    std::string change;          // Vorlage für den Filamentwechsel
+    bool multi() const { return list.size() > 1; }
 };
 
 // Fehler, die der Benutzer beheben kann (z. B. fehlerhafte G-Code-Vorlage)
@@ -76,14 +93,15 @@ Paths64 sliceMesh(const IndexedMesh& mesh, const std::vector<uint32_t>& tris, do
 // regions.cpp
 void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
                      const std::atomic<bool>& cancel, const std::function<void(double)>& progress);
-void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s);
+enum LayerParts { PART_BASE = 1 /* Skirt, Brim, Stützen */, PART_MODEL = 2, PART_ALL = 3 };
+void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts = PART_ALL);
 Paths64 offset(const Paths64& p, double deltaMM, JoinType jt = JoinType::Miter);
 Paths64 opening(const Paths64& p, double r);
 
 // gcode.cpp
 std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s,
                           const std::string& start, const std::string& end, const GcodeContext& ctx,
-                          GcodeStats& stats);
+                          const FilamentSet& filaments, GcodeStats& stats);
 
 // api.cpp: Normalen und Bounding-Box berechnen
 void finishMesh(Mesh& m);

@@ -530,6 +530,17 @@ private struct LayerScrubber: View {
                     model.onlyCurrentLayer.toggle()
                 } label: { Label("Nur diese Schicht", systemImage: "square.2.layers.3d.top.filled") }
                     .buttonStyle(ToolButtonStyle(active: model.onlyCurrentLayer))
+                if model.filamentCount > 1 && current > 0 && model.settings.supportsMulticolor {
+                    Menu {
+                        ForEach(0..<model.filamentCount, id: \.self) { i in
+                            Button(model.filamentName(i)) {
+                                // Unterkante dieser Schicht = Oberkante der vorherigen
+                                model.addColorChange(z: result.layerZ(current - 1), filament: i)
+                            }
+                        }
+                    } label: { Label("Farbwechsel ab hier", systemImage: "paintpalette") }
+                        .buttonStyle(ToolButtonStyle())
+                }
             }
         }
         .padding(.horizontal, 18)

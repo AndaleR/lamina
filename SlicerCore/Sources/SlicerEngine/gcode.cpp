@@ -2,7 +2,10 @@
 #include "engine.hpp"
 #include "templ.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sw {
@@ -30,7 +33,7 @@ std::string fmt(const char* f, double v) {
 
 class Emitter {
 public:
-    Emitter(const sl_settings& s, bool dry) : s_(s), dry_(dry) {
+    Emitter(const sl_settings& s, bool dry) : s_(&s), dry_(dry) {
         const double r = s.filament_diameter * 0.5;
         filamentArea_ = kPi * r * r;
     }
@@ -38,6 +41,8 @@ public:
     std::string out;
     double time = 0;       // s
     double eTotal = 0;     // mm Filament
+    std::vector<double> eByFilament;
+    size_t filament = 0;   // gerade geladen
 
     void line(const std::string& l) { if (!dry_) { out += l; out += '\n'; } }
     void raw(const std::string& text) {
@@ -47,15 +52,36 @@ public:
     }
 
     void setPos(double x, double y, double z) { x_ = x; y_ = y; z_ = z; }
+    void use(const sl_settings& s) { s_ = &s; }
+
+    // Nach einem Filamentwechsel: Position unbekannt, Düse steht hoch über dem Druck
+    void afterChange(double z, double retractedLen) {
+        z_ = z;
+        retracted_ = retractedLen;
+        freshPos_ = true;
+        f_ = -1; accel_ = -1;
+        trail_.clear();
+    }
+
+    // Vor einem Filamentwechsel: auf die größere Länge zurückziehen
+    void retractForChange(double length) {
+        retract();
+        const double rest = length - retracted_;
+        if (rest > 1e-4) {
+            line("G1 E" + fmt("%.3f", -rest) + " F" + fmt("%.0f", s_->retract_speed * 60));
+            time += rest / std::max(1.0, s_->retract_speed);
+            retracted_ = length;
+        }
+    }
 
     void retract() {
-        if (retracted_ || s_.retract_length <= 0) return;
+        if (retracted_ > 0 || s_->retract_length <= 0) return;
         double done = 0;
-        const double wipe = s_.wipe_distance;
+        const double wipe = s_->wipe_distance;
         if (wipe > 0 && trail_.size() >= 2) {
             // Wischen: auf der letzten Linie zurückfahren und dabei zurückziehen (wie Bambu Studio)
-            const double wipeSpeed = std::max(20.0, std::min(s_.speed_outer_wall, 105.0));
-            const double eWipe = s_.retract_length * 0.95;
+            const double wipeSpeed = std::max(20.0, std::min(s_->speed_outer_wall, 105.0));
+            const double eWipe = s_->retract_length * 0.95;
             double remaining = wipe, cx = x_, cy = y_;
             line("; WIPE_START");
             line("G1 F" + fmt("%.0f", wipeSpeed * 60));
@@ -76,19 +102,19 @@ public:
             x_ = cx; y_ = cy;
             f_ = -1;
         }
-        const double rest = s_.retract_length - done;
+        const double rest = s_->retract_length - done;
         if (rest > 1e-4) {
-            line("G1 E" + fmt("%.3f", -rest) + " F" + fmt("%.0f", s_.retract_speed * 60));
-            time += rest / std::max(1.0, s_.retract_speed);
+            line("G1 E" + fmt("%.3f", -rest) + " F" + fmt("%.0f", s_->retract_speed * 60));
+            time += rest / std::max(1.0, s_->retract_speed);
         }
-        retracted_ = true;
+        retracted_ = s_->retract_length;
         trail_.clear();
     }
     void unretract() {
-        if (!retracted_) return;
-        line("G1 E" + fmt("%.3f", s_.retract_length) + " F" + fmt("%.0f", s_.retract_speed * 60));
-        time += s_.retract_length / std::max(1.0, s_.retract_speed);
-        retracted_ = false;
+        if (retracted_ <= 0) return;
+        line("G1 E" + fmt("%.3f", retracted_) + " F" + fmt("%.0f", s_->retract_speed * 60));
+        time += retracted_ / std::max(1.0, s_->retract_speed);
+        retracted_ = 0;
     }
 
     void moveZ(double z) {
@@ -99,16 +125,24 @@ public:
     }
 
     void travelTo(double x, double y, double layerZ) {
+        if (freshPos_) {
+            // erst in sicherer Höhe über das Ziel fahren, dann absenken (wie Bambu Studio)
+            freshPos_ = false;
+            line("G0 X" + fmt("%.3f", x) + " Y" + fmt("%.3f", y) + " F" + fmt("%.0f", s_->speed_travel * 60));
+            x_ = x; y_ = y;
+            moveZ(layerZ);
+            return;
+        }
         const double d = std::hypot(x - x_, y - y_);
         if (d < 0.001) return;
-        const bool longTravel = d > s_.retract_min_travel;
+        const bool longTravel = d > s_->retract_min_travel;
         if (longTravel) {
             retract();
-            if (s_.z_hop > 0) moveZ(layerZ + s_.z_hop);
+            if (s_->z_hop > 0) moveZ(layerZ + s_->z_hop);
         }
         trail_.clear();
-        line("G0 X" + fmt("%.3f", x) + " Y" + fmt("%.3f", y) + " F" + fmt("%.0f", s_.speed_travel * 60));
-        time += d / std::max(1.0, s_.speed_travel);
+        line("G0 X" + fmt("%.3f", x) + " Y" + fmt("%.3f", y) + " F" + fmt("%.0f", s_->speed_travel * 60));
+        time += d / std::max(1.0, s_->speed_travel);
         x_ = x; y_ = y;
         moveZ(layerZ);
     }
@@ -123,6 +157,8 @@ public:
         line(l);
         time += d / std::max(0.1, speed);
         eTotal += e;
+        if (eByFilament.size() <= filament) eByFilament.resize(filament + 1, 0.0);
+        eByFilament[filament] += e;
         if (trail_.empty()) trail_.push_back({x_, y_});
         x_ = x; y_ = y;
         trail_.push_back({x, y});
@@ -140,16 +176,17 @@ public:
     double ePerMM(double w, double h) const {
         // Rechteck mit halbrunden Enden (Slic3r-Modell)
         const double area = std::max(0.0, w - h) * h + kPi * h * h * 0.25;
-        return area / filamentArea_ * s_.flow_ratio;
+        return area / filamentArea_ * s_->flow_ratio;
     }
 
 private:
     static constexpr double kZSpeed = 12.0; // mm/s
-    const sl_settings& s_;
+    const sl_settings* s_;
     bool dry_;
     double filamentArea_ = 1;
     double x_ = 0, y_ = 0, z_ = 0, f_ = -1, accel_ = -1;
-    bool retracted_ = false;
+    double retracted_ = 0;    // mm
+    bool freshPos_ = false;
     std::vector<std::pair<double, double>> trail_; // zuletzt extrudierte Punkte
 };
 
@@ -203,6 +240,17 @@ struct TemplateRun {
     TemplateVars* vars = nullptr;
 };
 
+// Zustand über die Schichten hinweg, wenn mit mehreren Filamenten gedruckt wird
+struct MultiState {
+    const FilamentSet* set = nullptr;
+    std::vector<sl_settings> settings;   // je Filament
+    int current = 0;
+    int changes = 0;
+    bool countTime = true;
+    std::vector<double> flushMM;
+    std::vector<int> sequence{0};
+};
+
 std::string runTemplate(const std::string& tpl, const TemplateVars& vars, const char* what) {
     if (tpl.empty()) return {};
     std::string out, err;
@@ -210,11 +258,165 @@ std::string runTemplate(const std::string& tpl, const TemplateVars& vars, const 
     return out;
 }
 
+std::string elementAt(const TemplateVars& v, const char* key, int i, const char* def) {
+    const auto it = v.values.find(key);
+    if (it == v.values.end() || it->second.empty()) return def;
+    return it->second[static_cast<size_t>(i) < it->second.size() ? i : 0];
+}
+
+// Letzte Z-Höhe (absolut) in einem ausgewerteten G-Code-Abschnitt, sonst def
+double lastZ(const std::string& g, double def) {
+    double z = def;
+    size_t p = 0;
+    bool relative = false;
+    while (p < g.size()) {
+        size_t e = g.find('\n', p);
+        if (e == std::string::npos) e = g.size();
+        std::string l = g.substr(p, e - p);
+        p = e + 1;
+        l = l.substr(0, l.find(';'));
+        const size_t b = l.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        l = l.substr(b);
+        if (l.compare(0, 3, "G91") == 0) relative = true;
+        else if (l.compare(0, 3, "G90") == 0) relative = false;
+        const bool move = l.compare(0, 3, "G0 ") == 0 || l.compare(0, 3, "G1 ") == 0
+                       || l.compare(0, 3, "G2 ") == 0 || l.compare(0, 3, "G3 ") == 0;
+        const size_t zp = l.find('Z');
+        if (!move || relative || zp == std::string::npos) continue;
+        char* end = nullptr;
+        const double v = std::strtod(l.c_str() + zp + 1, &end);
+        if (end != l.c_str() + zp + 1) z = v;
+    }
+    return z;
+}
+
+// Enthält der Abschnitt den Werkzeugbefehl T<n>?
+bool selectsTool(const std::string& g, int n) {
+    size_t p = 0;
+    while (p < g.size()) {
+        size_t e = g.find('\n', p);
+        if (e == std::string::npos) e = g.size();
+        size_t b = p;
+        while (b < e && (g[b] == ' ' || g[b] == '\t')) ++b;
+        if (b + 1 < e && g[b] == 'T' && std::isdigit(static_cast<unsigned char>(g[b + 1]))
+            && std::atoi(g.c_str() + b + 1) == n) return true;
+        p = e + 1;
+    }
+    return false;
+}
+
+// Filamentwechsel nach dem Ablauf von GCode::set_extruder in Bambu Studio (ohne Reinigungsturm)
+void changeFilament(Emitter& em, MultiState& m, int to, size_t li, const Layer& L, TemplateRun* tr) {
+    const int from = m.current;
+    const int n = static_cast<int>(m.set->list.size());
+    const sl_filament& a = m.set->list[from].p;
+    const sl_filament& b = m.set->list[to].p;
+    const sl_settings& sNew = m.settings[to];
+    const double area = kPi * sNew.filament_diameter * sNew.filament_diameter / 4;
+
+    em.retractForChange(a.retract_length_toolchange);
+    em.moveZ(L.z + std::max(0.4, sNew.z_hop));
+
+    double grab = 0;
+    if (tr && tr->vars) grab = std::atof(elementAt(*tr->vars, "grab_length", 0, "0").c_str()) * area;
+    const double volume = std::max(0.0, m.set->flush[static_cast<size_t>(from) * n + to] - grab);
+    const double length = volume / area;
+    m.flushMM[to] += length;
+    m.sequence.push_back(to);
+    ++m.changes;
+    if (m.countTime) em.time += b.change_time_s + volume / std::max(1.0, b.max_volumetric_speed);
+
+    double z = L.z + 3.0;
+    if (tr && tr->vars) {
+        TemplateVars& v = *tr->vars;
+        auto tempOf = [&](const sl_filament& f) { return li == 0 ? f.first_layer_nozzle_temp : f.nozzle_temp; };
+        auto feed = [&](const sl_filament& f) {
+            const int r = static_cast<int>(60.0 * f.max_volumetric_speed / area);
+            return r == 0 ? 100 : r;
+        };
+        const std::string ext = elementAt(v, "initial_nozzle_id", 0, "0");
+        auto setCurrent = [&](int f) {
+            for (const char* k : {"current_extruder", "current_filament_id"}) v.set(k, f);
+            v.set("retraction_distance_when_cut", elementAt(v, "retraction_distances_when_cut", f, "0"));
+            v.set("long_retraction_when_cut", elementAt(v, "long_retractions_when_cut", f, "0"));
+            v.set("retraction_distance_when_ec", elementAt(v, "retraction_distances_when_ec", f, "0"));
+            v.set("long_retraction_when_ec", elementAt(v, "long_retractions_when_ec", f, "0"));
+        };
+        setCurrent(from);
+        v.set("layer_num", static_cast<int>(li));
+        em.raw(runTemplate(m.set->list[from].end, v, "Filament-End-G-Code"));
+
+        for (const char* k : {"previous_extruder"}) v.set(k, from);
+        for (const char* k : {"next_extruder", "next_filament_id"}) v.set(k, to);
+        v.set("current_extruder_id", ext); v.set("next_extruder_id", ext);
+        v.set("current_nozzle_id", ext); v.set("next_nozzle_id", ext);
+        v.set("current_hotend", -1); v.set("next_hotend", -1);
+        v.set("layer_z", L.z);
+        v.set("max_layer_z", L.z);
+        v.set("toolchange_count", m.changes);
+        v.set("relative_e_axis", 1);
+        v.set("fan_speed", 0);
+        v.set("old_retract_length", m.settings[from].retract_length);
+        v.set("new_retract_length", sNew.retract_length);
+        v.set("old_retract_length_toolchange", a.retract_length_toolchange);
+        v.set("new_retract_length_toolchange", b.retract_length_toolchange);
+        v.set("new_extruder_retracted_length", a.retract_length_toolchange);
+        v.set("old_filament_temp", tempOf(a));
+        v.set("new_filament_temp", tempOf(b));
+        v.set("old_filament_e_feedrate", feed(a));
+        v.set("new_filament_e_feedrate", feed(b));
+        v.set("x_after_toolchange", 0); v.set("y_after_toolchange", 0); v.set("z_after_toolchange", L.z);
+        v.set("first_flush_volume", length / 2); v.set("second_flush_volume", length / 2);
+        v.set("wipe_avoid_perimeter", 0); v.set("wipe_avoid_pos_x", 110);
+        v.set("wipe_tower_center_pos_x", 0); v.set("wipe_tower_center_pos_y", 0);
+        v.set("wipe_tower_center_pos_valid", 0);
+        v.set("is_prime_tower_interface", 0);
+        v.set("filament_tower_interface_purge_volume", 0);
+        v.set("filament_tower_interface_print_temp", -1);
+        if (!v.has("nozzle_volume_types"))
+            v.setVec("nozzle_volume_types", std::vector<std::string>(
+                std::max<size_t>(1, v.has("nozzle_diameter") ? v.values["nozzle_diameter"].size() : 1), "Standard"));
+        // Bambu Studio vergleicht die Art des Z-Hubs als Zahl
+        if (v.has("z_hop_types"))
+            for (auto& t : v.values["z_hop_types"]) {
+                if (t == "Auto Lift") t = "0";
+                else if (t == "Normal Lift") t = "1";
+                else if (t == "Slope Lift") t = "2";
+                else if (t == "Spiral Lift") t = "3";
+            }
+        v.setVec("filament_cooling_before_tower", std::vector<std::string>(n, "0"));
+        v.set("flush_length", length);
+        // Spülen in höchstens vier gleichen Portionen zu etwa 135 mm³
+        int parts = std::min(4, static_cast<int>(std::lround(volume / 135.0)));
+        if (parts == 0 && volume > 0) parts = 1;
+        for (int i = 0; i < 4; ++i)
+            v.set("flush_length_" + std::to_string(i + 1), i < parts ? length / parts : 0.0);
+
+        const std::string g = runTemplate(m.set->change, v, "Filamentwechsel-G-Code");
+        if (!selectsTool(g, to)) throw UserError("Die Wechsel-Vorlage dieses Druckers enthält keinen Werkzeugbefehl.");
+        em.raw(g);
+        z = lastZ(g, L.z);
+        setCurrent(to);
+        em.line("G90");
+        em.line("M83");
+        em.line("M104 S" + fmt("%.0f", tempOf(b)));
+        em.raw(runTemplate(m.set->list[to].start, v, "Filament-Start-G-Code"));
+    }
+    em.use(sNew);
+    em.filament = static_cast<size_t>(to);
+    em.afterChange(z, b.retract_length_toolchange);
+    if (z < L.z + 0.4) em.moveZ(L.z + 3.0); // nie auf Druckhöhe über die Platte fahren
+    m.current = to;
+}
+
 void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size_t to,
-                const sl_settings& s, const std::vector<double>* layerTimes, double totalTime,
-                TemplateRun* tr) {
+                const sl_settings& base, const std::vector<double>* layerTimes, double totalTime,
+                TemplateRun* tr, MultiState* multi) {
     double elapsed = 0;
     int lastFan = -1;
+    // Werte des gerade geladenen Filaments
+    const auto cur = [&]() -> const sl_settings& { return multi ? multi->settings[multi->current] : base; };
     for (size_t li = from; li < to && li < layers.size(); ++li) {
         const Layer& L = layers[li];
         const double tStart = em.time;
@@ -229,6 +431,7 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
         if (tr && tr->ctx) {
             tr->vars->set("layer_num", static_cast<int>(li));
             tr->vars->set("layer_z", L.z);
+            tr->vars->set("max_layer_z", L.z); // bisher höchste gedruckte Schicht
             if (!tr->ctx->layerChange.empty()) {
                 em.raw(runTemplate(tr->ctx->layerChange, *tr->vars, "Schichtwechsel-G-Code"));
                 layerTemplate = true;
@@ -249,30 +452,44 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
             em.line("M73 P" + std::to_string(std::clamp(pct, 0, 100)) + " R" + std::to_string(std::max(0, rem)));
         }
         if (li == 1) {
+            const sl_settings& s = cur();
             if (s.nozzle_temp != s.first_layer_nozzle_temp) em.line("M104 S" + fmt("%.0f", s.nozzle_temp));
-            if (s.bed_temp != s.first_layer_bed_temp) em.line("M140 S" + fmt("%.0f", s.bed_temp));
+            if (base.bed_temp != base.first_layer_bed_temp) em.line("M140 S" + fmt("%.0f", base.bed_temp));
         }
         const double lt = (layerTimes && li < layerTimes->size()) ? (*layerTimes)[li] : 0;
-        const int fan = fanForLayer(s, li, lt);
-        if (fan != lastFan) {
+        const auto applyFan = [&] {
+            const int fan = fanForLayer(cur(), li, lt);
+            if (fan == lastFan) return;
             em.line(fan > 0 ? "M106 S" + std::to_string(fan) : std::string("M106 S0"));
             lastFan = fan;
-        }
+        };
+        applyFan();
 
         em.moveZ(L.z);
 
         // Mindest-Schichtzeit: Extrusionsgeschwindigkeit verringern
         double slow = 1.0;
-        if (layerTimes && li < layerTimes->size() && s.min_layer_time > 0) {
+        const auto applySlow = [&] {
+            const sl_settings& s = cur();
+            slow = 1.0;
+            if (!layerTimes || li >= layerTimes->size() || s.min_layer_time <= 0) return;
             const double t = (*layerTimes)[li];
             if (t > 0 && t < s.min_layer_time) slow = t / s.min_layer_time;
-        }
+        };
+        applySlow();
 
-        const double ePerMM = em.ePerMM(L.w, L.h);
-        const double volCap = s.max_volumetric_speed > 0 ? s.max_volumetric_speed / (L.w * L.h) : 1e9;
         int lastType = -1;
         for (const auto& tp : L.paths) {
             if (tp.pts.size() < 2) continue;
+            if (multi && tp.filament != multi->current) {
+                changeFilament(em, *multi, tp.filament, li, L, tr);
+                lastFan = -1; lastType = -1;
+                applyFan();
+                applySlow();
+            }
+            const sl_settings& s = cur();
+            const double ePerMM = em.ePerMM(L.w, L.h);
+            const double volCap = s.max_volumetric_speed > 0 ? s.max_volumetric_speed / (L.w * L.h) : 1e9;
             double speed = (li == 0) ? std::min(s.speed_first_layer, nominalSpeed(tp.type, s))
                                      : nominalSpeed(tp.type, s);
             speed = std::min(speed, volCap);
@@ -294,16 +511,100 @@ void emitLayers(Emitter& em, const std::vector<Layer>& layers, size_t from, size
     }
 }
 
+// Freier Fahrweg nach vorne für den Wechsel bei P1/X1 (get_path_of_change_filament in Bambu Studio)
+void setTravelPoints(TemplateVars& vars, const std::vector<Layer>& layers) {
+    double pts[3][2] = {{54, 0}, {54, 0}, {54, 245}};
+    auto readPoints = [&](const char* key) {
+        std::vector<std::pair<double, double>> r;
+        const auto it = vars.values.find(key);
+        if (it == vars.values.end()) return r;
+        for (const auto& t : it->second) {
+            double x, y;
+            if (std::sscanf(t.c_str(), "%lfx%lf", &x, &y) == 2) r.push_back({x, y});
+        }
+        return r;
+    };
+    const auto se = readPoints("start_end_points"), ex = readPoints("bed_exclude_area");
+    if (se.size() == 2 && ex.size() == 4) {
+        const double cutX = ex[2].first + 2, cutY = ex[2].second + 2;
+        (void)cutX;
+        const double startX = se[0].first, endX = se[1].first, endY = se[1].second;
+        bool fromLeft = true;
+        // belegte X-Bereiche aller Inseln
+        std::vector<std::pair<double, double>> occ;
+        for (const auto& L : layers)
+            for (const auto& tp : L.paths) {
+                if (tp.type != SL_PATH_OUTER_WALL && tp.type != SL_PATH_SUPPORT) continue;
+                double x0 = 1e9, x1 = -1e9, y0 = 1e9;
+                for (const auto& p : tp.pts) {
+                    x0 = std::min(x0, toMM(p.x)); x1 = std::max(x1, toMM(p.x)); y0 = std::min(y0, toMM(p.y));
+                }
+                if (x0 < startX && y0 < cutY) fromLeft = false;
+                occ.push_back({x0 - 2, x1 + 2});
+            }
+        std::sort(occ.begin(), occ.end());
+        std::vector<std::pair<double, double>> merged;
+        for (const auto& o : occ) {
+            if (!merged.empty() && o.first <= merged.back().second) merged.back().second = std::max(merged.back().second, o.second);
+            else merged.push_back(o);
+        }
+        std::vector<std::pair<double, double>> freeX;
+        double at = 0;
+        for (const auto& o : merged) { if (o.first > at) freeX.push_back({at, o.first}); at = o.second; }
+        freeX.push_back({at, 255});
+        double path = 255;
+        for (const auto& f : freeX) {
+            if (f.first > endX) {
+                if (std::fabs(endX - path) >= f.first - endX) path = f.first;
+                break;
+            }
+            if (f.second >= endX) { path = endX; break; }
+            if (!fromLeft && f.second < startX) continue;
+            path = f.second;
+        }
+        if (path < startX) {
+            pts[0][0] = startX; pts[0][1] = cutY; pts[1][0] = path; pts[1][1] = cutY;
+        } else {
+            pts[0][0] = pts[1][0] = path; pts[0][1] = pts[1][1] = 0;
+        }
+        pts[2][0] = path; pts[2][1] = endY;
+    }
+    for (int i = 0; i < 3; ++i) {
+        vars.set("travel_point_" + std::to_string(i + 1) + "_x", pts[i][0]);
+        vars.set("travel_point_" + std::to_string(i + 1) + "_y", pts[i][1]);
+    }
+}
+
 } // namespace
 
 std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s,
                           const std::string& startT, const std::string& endT, const GcodeContext& ctx,
-                          GcodeStats& stats) {
+                          const FilamentSet& filaments, GcodeStats& stats) {
+    MultiState proto;
+    const bool multi = filaments.multi();
+    const size_t nf = multi ? filaments.list.size() : 1;
+    if (multi) {
+        if (filaments.change.empty()) throw UserError("Für diesen Drucker fehlt die Vorlage für den Filamentwechsel.");
+        proto.set = &filaments;
+        for (const auto& f : filaments.list) {
+            sl_settings x = s;
+            x.nozzle_temp = f.p.nozzle_temp; x.first_layer_nozzle_temp = f.p.first_layer_nozzle_temp;
+            x.filament_density = f.p.density; x.max_volumetric_speed = f.p.max_volumetric_speed;
+            x.flow_ratio = f.p.flow_ratio;
+            x.fan_start_layer = f.p.fan_start_layer; x.fan_speed = f.p.fan_speed;
+            x.fan_min_speed = f.p.fan_min_speed; x.fan_cooling_layer_time = f.p.fan_cooling_layer_time;
+            x.min_layer_time = f.p.min_layer_time; x.min_print_speed = f.p.min_print_speed;
+            proto.settings.push_back(x);
+        }
+        proto.flushMM.assign(nf, 0.0);
+    }
     // Durchlauf 1: Zeit je Schicht bei Nenngeschwindigkeit
     std::vector<double> layerTimes(layers.size(), 0.0);
     for (size_t li = 0; li < layers.size(); ++li) {
         Emitter dry(s, true);
-        emitLayers(dry, layers, li, li + 1, s, nullptr, 0, nullptr);
+        MultiState m = proto;
+        m.countTime = false; // Wechselzeiten zählen nicht als Abkühlzeit
+        emitLayers(dry, layers, li, li + 1, s, nullptr, 0, nullptr, multi ? &m : nullptr);
         layerTimes[li] = dry.time;
     }
 
@@ -311,7 +612,8 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     double total = 0;
     {
         Emitter dry(s, true);
-        emitLayers(dry, layers, 0, layers.size(), s, &layerTimes, 0, nullptr);
+        MultiState m = proto;
+        emitLayers(dry, layers, 0, layers.size(), s, &layerTimes, 0, nullptr, multi ? &m : nullptr);
         total = dry.time;
     }
 
@@ -357,6 +659,8 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     if (!vars.has("bed_temperature_initial_layer")) vars.set("bed_temperature_initial_layer", s.first_layer_bed_temp);
     if (!vars.has("filament_type")) vars.set("filament_type", std::string(s.filament_type[0] ? s.filament_type : "PLA"));
 
+    if (multi) setTravelPoints(vars, layers);
+
     const std::string startG = runTemplate(startT, vars, "Start-G-Code");
     const std::string filStart = runTemplate(ctx.filamentStart, vars, "Filament-Start-G-Code");
 
@@ -378,7 +682,10 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     // Position nach dem Start-G-Code unbekannt: erste Bewegung immer ausführen
     em.setPos(-1000, -1000, -1);
     TemplateRun tr{&ctx, &vars};
-    emitLayers(em, layers, 0, layers.size(), s, &layerTimes, total, &tr);
+    MultiState state = proto;
+    if (multi) em.use(state.settings[0]);
+    emitLayers(em, layers, 0, layers.size(), s, &layerTimes, total, &tr, multi ? &state : nullptr);
+    vars.set("max_layer_z", maxZ);
     em.retract();
     em.line("M106 S0");
     em.line("M106 P2 S0");
@@ -387,13 +694,26 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     em.line("; MACHINE_END_GCODE_START");
     em.line("; filament end gcode ");
     vars.set("layer_num", static_cast<int>(layers.size()));
-    em.raw(runTemplate(ctx.filamentEnd, vars, "Filament-End-G-Code"));
+    em.raw(runTemplate(multi ? filaments.list[state.current].end : ctx.filamentEnd, vars, "Filament-End-G-Code"));
     const std::string endG = runTemplate(endT, vars, "End-G-Code");
     em.raw(endG);
     if (endG.find("M73 P100") == std::string::npos) em.line("M73 P100 R0");
 
     stats.time_s = em.time;
     stats.filament_mm = em.eTotal;
+    stats.usedMM.assign(nf, 0.0);
+    stats.flushMM.assign(nf, 0.0);
+    stats.sequence = multi ? state.sequence : std::vector<int>{0};
+    if (multi) {
+        for (size_t f = 0; f < nf; ++f) {
+            stats.flushMM[f] = state.flushMM[f];
+            stats.usedMM[f] = state.flushMM[f] + (f < em.eByFilament.size() ? em.eByFilament[f] : 0);
+        }
+        stats.filament_mm = 0;
+        for (double u : stats.usedMM) stats.filament_mm += u;
+    } else {
+        stats.usedMM[0] = em.eTotal;
+    }
 
     // Sicherheitsnetz: nichts Unaufgelöstes an den Drucker schicken
     for (const std::string* part : {&startG, &endG}) {
@@ -404,23 +724,33 @@ std::string generateGcode(const std::vector<Layer>& layers, const sl_settings& s
     const int hh = static_cast<int>(em.time) / 3600;
     const int mm = (static_cast<int>(em.time) % 3600) / 60;
     const int ss = static_cast<int>(em.time) % 60;
-    const double vol = em.eTotal * kPi * (s.filament_diameter / 2) * (s.filament_diameter / 2) / 1000.0;
-    char head[768];
+    const double perMM = kPi * (s.filament_diameter / 2) * (s.filament_diameter / 2) / 1000.0;
+    std::string lens, vols, weights, dens, dias, ids;
+    for (size_t f = 0; f < nf; ++f) {
+        const double d = multi ? filaments.list[f].p.density : s.filament_density;
+        const double mmUsed = stats.usedMM[f];
+        const std::string sep = f ? "," : "";
+        lens += sep + fmt("%.2f", mmUsed); vols += sep + fmt("%.2f", mmUsed * perMM);
+        weights += sep + fmt("%.2f", mmUsed * perMM * d);
+        dens += sep + fmt("%.2f", d); dias += sep + fmt("%.2f", s.filament_diameter);
+        ids += sep + std::to_string(f + 1);
+    }
+    char head[2048];
     std::snprintf(head, sizeof head,
                   "; HEADER_BLOCK_START\n"
                   "; generated by Lamina (iPad)\n"
                   "; model printing time: %dh %dm %ds; total estimated time: %dh %dm %ds\n"
                   "; total layer number: %zu\n"
-                  "; total filament length [mm] : %.2f\n"
-                  "; total filament volume [cm^3] : %.2f\n"
-                  "; total filament weight [g] : %.2f\n"
-                  "; filament_density: %.2f\n"
-                  "; filament_diameter: %.2f\n"
+                  "; total filament length [mm] : %s\n"
+                  "; total filament volume [cm^3] : %s\n"
+                  "; total filament weight [g] : %s\n"
+                  "; filament_density: %s\n"
+                  "; filament_diameter: %s\n"
                   "; max_z_height: %.2f\n"
-                  "; filament: 1\n"
+                  "; filament: %s\n"
                   "; HEADER_BLOCK_END\n\n",
-                  hh, mm, ss, hh, mm, ss, layers.size(), em.eTotal, vol,
-                  vol * s.filament_density, s.filament_density, s.filament_diameter, maxZ);
+                  hh, mm, ss, hh, mm, ss, layers.size(), lens.c_str(), vols.c_str(),
+                  weights.c_str(), dens.c_str(), dias.c_str(), maxZ, ids.c_str());
     std::string cfg = "; CONFIG_BLOCK_START\n";
     for (const char* k : {"printer_model", "printer_settings_id", "print_settings_id", "filament_settings_id",
                           "nozzle_diameter", "filament_type", "layer_height", "curr_bed_type"}) {

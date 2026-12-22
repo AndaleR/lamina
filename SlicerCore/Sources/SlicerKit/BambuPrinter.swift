@@ -123,6 +123,15 @@ public struct BambuPrinterConfig: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Gewähltes Fach als Verweis
+    public var trayRef: TrayRef {
+        switch source {
+        case .external: return TrayRef(amsId: 254, slot: 0)
+        case .amsHT: return TrayRef(amsId: amsUnit >= 128 ? amsUnit : 128, slot: 0)
+        case .ams: return TrayRef(amsId: amsUnit < 128 ? amsUnit : 0, slot: max(0, amsSlot - 1))
+        }
+    }
+
     public var isComplete: Bool {
         !host.trimmingCharacters(in: .whitespaces).isEmpty && !serial.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -138,6 +147,9 @@ public struct AMSTray: Sendable, Identifiable {
     public let type: String        // z. B. „PLA“
     public let trayInfoIdx: String // Bambu-Filament-ID, z. B. „GFA00“
     public let subBrand: String    // z. B. „PLA Basic“
+    /// Düse, zu der die Einheit gehört (0 = Hauptdüse, 1 = zweite Düse), nil = unbekannt
+    public var extruder: Int?
+    public var ref: TrayRef { TrayRef(amsId: amsId, slot: slot) }
     public var id: String { "\(amsId)-\(slot)" }
     public var isExternal: Bool { amsId >= 254 }
     public var isHT: Bool { amsId >= 128 && amsId < 254 }
@@ -228,6 +240,7 @@ public enum BambuLANClient {
     /// Lädt den Auftrag hoch und startet den Druck. Gibt eine Statusmeldung zurück.
     public static func print(config: BambuPrinterConfig, accessCode: String,
                              package: Data, md5: String, jobName: String,
+                             trays: [TrayRef]? = nil,
                              progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             // 1. Ist der Drucker frei?
@@ -264,6 +277,12 @@ public enum BambuLANClient {
             param["use_ams"] = map.useAMS
             param["ams_mapping"] = map.mapping
             param["ams_mapping2"] = map.mapping2
+            // Mehrere Filamente: ein Eintrag je Filament des Auftrags
+            if let trays, !trays.isEmpty {
+                param["use_ams"] = trays.contains { !$0.isExternal }
+                param["ams_mapping"] = trays.map { $0.mapping.0 }
+                param["ams_mapping2"] = trays.map { $0.mapping.1 }
+            }
             let body = try JSONSerialization.data(withJSONObject: ["print": param])
             let payload = String(decoding: body, as: UTF8.self)
 
@@ -380,7 +399,7 @@ public enum BambuLANClient {
             if let s = v as? String { return Int(s) }
             return nil
         }
-        func tray(amsId: Int, _ t: [String: Any], fallbackSlot: Int) -> AMSTray {
+        func tray(amsId: Int, _ t: [String: Any], fallbackSlot: Int, extruder: Int? = nil) -> AMSTray {
             var hex: String?
             if let c = t["tray_color"] as? String, c.count >= 6 {
                 let rgb = String(c.prefix(6)).uppercased()
@@ -392,14 +411,16 @@ public enum BambuLANClient {
             return AMSTray(amsId: amsId, slot: int(t["id"]) ?? fallbackSlot,
                            colorHex: type.isEmpty && hex == nil ? nil : hex, type: type,
                            trayInfoIdx: (t["tray_info_idx"] as? String) ?? "",
-                           subBrand: (t["tray_sub_brands"] as? String) ?? "")
+                           subBrand: (t["tray_sub_brands"] as? String) ?? "", extruder: extruder)
         }
         var result: [AMSTray] = []
         if let ams = p["ams"] as? [String: Any], let units = ams["ams"] as? [[String: Any]] {
             for u in units {
                 let uid = int(u["id"]) ?? 0
+                // „info“ ist eine Hexzahl, Bits 8–11 nennen die Düse
+                let nozzle = (u["info"] as? String).flatMap { Int($0, radix: 16) }.map { ($0 >> 8) & 0xF }
                 for (i, t) in ((u["tray"] as? [[String: Any]]) ?? []).enumerated() {
-                    result.append(tray(amsId: uid, t, fallbackSlot: i))
+                    result.append(tray(amsId: uid, t, fallbackSlot: i, extruder: nozzle))
                 }
             }
         }
