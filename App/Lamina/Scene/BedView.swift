@@ -246,8 +246,8 @@ enum BedView {
 
             // Schriftzug vorn rechts
             let bx = w - 9
-            text("Lamina", x: bx, y: 11.5, height: 11, weight: .bold, alpha: 0.5, right: true)
-            text(st.name, x: bx, y: 6.5, height: 4.6, weight: .medium, alpha: 0.38, right: true)
+            text("Lamina", x: bx, y: 15.5, height: 11, weight: .bold, alpha: 0.5, right: true)
+            text(st.name, x: bx, y: 10, height: 4.6, weight: .medium, alpha: 0.38, right: true)
         }
     }
 
