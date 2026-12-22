@@ -21,7 +21,7 @@ struct PlateSceneView: UIViewRepresentable {
 }
 
 @MainActor
-final class SceneCoordinator: NSObject {
+final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
     let model: AppModel
     private weak var view: SCNView?
     private let scene = SCNScene()
@@ -44,6 +44,7 @@ final class SceneCoordinator: NSObject {
 
     private var lastBed = SIMD4<Double>(0, 0, 0, -1)
     private var lastCameraToken = -1
+    private var cameraPlaced = false
 
     private var pan: UIPanGestureRecognizer!
     private var dragOffset = SIMD2<Double>(0, 0)
@@ -113,18 +114,41 @@ final class SceneCoordinator: NSObject {
         v.addGestureRecognizer(tap)
         pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
-        pan.isEnabled = false
+        pan.delegate = self
         v.addGestureRecognizer(pan)
+        // Auf einem Objekt: Objekt schieben. Daneben: Kamera drehen.
+        for g in v.gestureRecognizers ?? [] where g !== pan && g !== tap { g.require(toFail: pan) }
     }
 
     private func resetCamera() {
         let s = model.settings
         let bx = Float(s.bedSizeX), by = Float(s.bedSizeY)
         let ox = Float(s.bedOriginX), oy = Float(s.bedOriginY)
-        let center = SCNVector3(ox + bx / 2, 0, -(oy + by / 2))
-        cameraNode.position = SCNVector3(ox + bx / 2, max(bx, by) * 1.2, -(oy + by / 2) + max(bx, by) * 1.3)
-        cameraNode.look(at: center)
+        var center = SCNVector3(ox + bx / 2, 0, -(oy + by / 2))
+        var distance = max(bx, by) * 1.3
+        if !model.objects.isEmpty {
+            // Objekte ins Bild rücken, die Platte bleibt als Bezug sichtbar
+            let lo = model.objects.map(\.worldMin), hi = model.objects.map(\.worldMax)
+            let x0 = lo.map(\.x).min() ?? 0, x1 = hi.map(\.x).max() ?? 0
+            let y0 = lo.map(\.y).min() ?? 0, y1 = hi.map(\.y).max() ?? 0
+            let z1 = hi.map(\.z).max() ?? 0
+            center = SCNVector3(Float(x0 + x1) / 2, Float(z1) * 0.4, -Float(y0 + y1) / 2)
+            distance = min(max(bx, by) * 1.3, max(95, Float(max(x1 - x0, y1 - y0, z1)) * 1.9 + 40))
+        }
+        let first = !cameraPlaced
+        cameraPlaced = true
+        // Beim ersten Mal aus der Ferne heranfahren, sonst weich überblenden
+        if first {
+            cameraNode.position = SCNVector3(center.x + distance * 0.8, center.y + distance * 1.6, center.z + distance * 1.7)
+            cameraNode.look(at: center)
+        }
         view?.pointOfView = cameraNode
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = first ? 1.1 : 0.7
+        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cameraNode.position = SCNVector3(center.x, center.y + distance * 0.72, center.z + distance)
+        cameraNode.look(at: center)
+        SCNTransaction.commit()
         view?.defaultCameraController.interactionMode = .orbitTurntable
         view?.defaultCameraController.inertiaEnabled = true
         view?.defaultCameraController.target = center
@@ -255,10 +279,6 @@ final class SceneCoordinator: NSObject {
             resetCamera()
         }
 
-        let moving = model.moveMode && model.selectedID != nil && model.mode == .prepare
-        v.allowsCameraControl = !moving
-        pan.isEnabled = moving
-
         syncObjects()
         syncPreview()
     }
@@ -293,11 +313,20 @@ final class SceneCoordinator: NSObject {
                 mat.roughness.contents = 0.5
                 mat.metalness.contents = 0.0
                 mat.isDoubleSided = true
+                mat.shaderModifiers = [.surface: SceneCoordinator.heightColors]
                 geo.materials = [mat]
                 node = SCNNode(geometry: geo)
                 node.name = o.id.uuidString
                 objectsRoot.addChildNode(node)
                 objectNodes[o.id] = node
+                // Neues Objekt landet sanft auf der Platte
+                node.simdTransform = SceneCoordinator.toFloat(o.transform)
+                let drop = CASpringAnimation(keyPath: "position.z")
+                drop.fromValue = node.position.z + 45
+                drop.toValue = node.position.z
+                drop.damping = 14; drop.stiffness = 120
+                drop.duration = drop.settlingDuration
+                node.addAnimation(drop, forKey: "drop")
             }
             node.simdTransform = SceneCoordinator.toFloat(o.transform)
             node.isHidden = !showModels
@@ -307,9 +336,39 @@ final class SceneCoordinator: NSObject {
             let mat = node.geometry?.firstMaterial
             mat?.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: model.filamentColor(o.filament))
                                          : UIColor(red: 0.85, green: 0.18, blue: 0.2, alpha: 1)
+            applyHeightColors(mat, active: fits)
             mat?.emission.contents = (o.id == selected && !inPreview)
                 ? UIColor(red: 0.30, green: 0.12, blue: 0.0, alpha: 1) : UIColor.black
             node.castsShadow = !inPreview
+        }
+    }
+
+    /// Färbt das Modell oberhalb der Farbwechsel um (bis zu vier Wechsel)
+    nonisolated static let heightColors = """
+    #pragma arguments
+    float z1; float z2; float z3; float z4;
+    float3 k1; float3 k2; float3 k3; float3 k4;
+    #pragma body
+    float hh = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).y;
+    if (hh >= z1) { _surface.diffuse.rgb = k1; }
+    if (hh >= z2) { _surface.diffuse.rgb = k2; }
+    if (hh >= z3) { _surface.diffuse.rgb = k3; }
+    if (hh >= z4) { _surface.diffuse.rgb = k4; }
+    """
+
+    private func applyHeightColors(_ mat: SCNMaterial?, active: Bool) {
+        let changes = active ? Array(model.colorChanges.sorted { $0.z < $1.z }.suffix(4)) : []
+        for i in 0..<4 {
+            let on = i < changes.count
+            mat?.setValue(NSNumber(value: on ? Float(changes[i].z) : 1_000_000), forKey: "z\(i + 1)")
+            var c = SCNVector3(0, 0, 0)
+            if on {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                SceneCoordinator.displayColor(hex: model.filamentColor(changes[i].filament)).getRed(&r, green: &g, blue: &b, alpha: &a)
+                func linear(_ v: CGFloat) -> Float { Float(v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)) }
+                c = SCNVector3(linear(r), linear(g), linear(b))
+            }
+            mat?.setValue(NSValue(scnVector3: c), forKey: "k\(i + 1)")
         }
     }
 
@@ -406,18 +465,28 @@ final class SceneCoordinator: NSObject {
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
         guard let v = view, model.mode == .prepare else { return }
-        let p = g.location(in: v)
-        let hits = v.hitTest(p, options: [
-            .searchMode: SCNHitTestSearchMode.closest.rawValue,
-            .rootNode: objectsRoot,
-            .ignoreHiddenNodes: true
-        ])
-        if let name = hits.first?.node.name, let id = UUID(uuidString: name) {
+        if let id = objectID(at: g.location(in: v), in: v) {
             model.selectedID = id
         } else {
             model.selectedID = nil
-            model.moveMode = false
         }
+    }
+
+    private func objectID(at p: CGPoint, in v: SCNView) -> UUID? {
+        v.hitTest(p, options: [
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .rootNode: objectsRoot,
+            .ignoreHiddenNodes: true
+        ]).first?.node.name.flatMap { UUID(uuidString: $0) }
+    }
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === pan, let v = view else { return true }
+        guard model.mode == .prepare else { return false }
+        let p = pan.location(in: v), t = pan.translation(in: v)
+        guard let id = objectID(at: CGPoint(x: p.x - t.x, y: p.y - t.y), in: v) else { return false }
+        model.selectedID = id
+        return true
     }
 
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
