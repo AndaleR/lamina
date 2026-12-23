@@ -38,6 +38,7 @@ let package = Package(
             path: "Sources/SlicerKit",
             resources: [
                 // Druckerprofile aus Bambu Studio (AGPL-3.0), erzeugt mit Tools/gen_bambu_profiles.py
+                .copy("Resources/error_texts.bin"),
                 .copy("Resources/bambu_profiles.json")
             ]
         )

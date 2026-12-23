@@ -196,6 +196,8 @@ public struct PrinterStatus: Sendable {
     public var trays: [AMSTray] = []
     /// Rohdaten der Filamentfächer (für Diagnose)
     public var rawTrays: String = ""
+    /// Fehlercode wie auf dem Display, z. B. „1200-8006“
+    public var errorCode: String?
 
     public var isBusy: Bool { ["RUNNING", "PREPARE", "PAUSE", "SLICING"].contains(state.uppercased()) }
 
@@ -386,7 +388,8 @@ public enum BambuLANClient {
                              percent: num("mc_percent").map { Int($0) },
                              remainingMinutes: num("mc_remaining_time").map { Int($0) },
                              jobName: p["subtask_name"] as? String,
-                             trays: parseTrays(p), rawTrays: rawTrayJSON(p))
+                             trays: parseTrays(p), rawTrays: rawTrayJSON(p),
+                             errorCode: ReportMerger.errorCode(p["print_error"]))
     }
 
     /// Fach- und Werkzeugdaten des Berichts als JSON (ams, vt_tray, vir_slot, device)

@@ -27,6 +27,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
   (`{if …}`, `[variable]`, Ausdrücke) – geprüft gegen eine echte X2D-Datei aus Bambu Studio 2.09
 - Druckauftrag als `.gcode.3mf` mit vollständigen Metadaten (Modell-ID, Filament, Projekteinstellungen)
 - Mehrere Drucker speichern; senden direkt im LAN oder über **Bambuddy** (Proxy oder Warteschlange)
+- Störungen im Klartext (deutsche Texte aus Bambu Studio), Filament nach einem Fehler erneut einziehen
 - Druckansicht mit Live-Kamera (H.264 über RTSPS bzw. Einzelbilder bei A1/P1), Fortschritt, Pause, Stopp und Licht
 - Schichtvorschau, Zeit- und Filamentschätzung, G-Code-Export
 
@@ -61,6 +62,8 @@ python3 Tools/gen_bambu_profiles.py <BambuStudio>/resources/profiles/BBL \
   SlicerCore/Sources/SlicerKit/Resources/bambu_profiles.json \
   <OrcaSlicer>/resources/profiles/OrcaFilamentLibrary
 ```
+
+Die deutschen Fehlertexte (`error_texts.bin`) erzeugt `Tools/gen_error_texts.py` aus `resources/hms` von Bambu Studio.
 
 ## Aufbau
 

@@ -107,9 +107,36 @@ struct ContentView: View {
 
     private func openMonitor() {
         guard let p = model.printer, model.canWatchPrinter else { return }
-        let m = PrintMonitor(printer: p, accessCode: model.accessCode)
-        m.onStatus = { [weak model = self.model] s in model?.printerReported(state: s.state, jobName: s.jobName, printer: p.id) }
+        openMonitor(p, code: model.accessCode)
+    }
+
+    private func openMonitor(_ p: BambuPrinterConfig, code: String) {
+        let m = PrintMonitor(printer: p, accessCode: code)
+        m.onStatus = { [weak model = self.model] s in model?.printerReported(state: s.state, jobName: s.jobName, error: s.errorCode, printer: p.id) }
         monitor = m
+    }
+
+    /// Druck steht: Grund nennen und mit einem Tipp zur Druckansicht
+    private func problemBanner(_ x: PrinterProblem) -> some View {
+        Button {
+            if let p = model.printers.first(where: { $0.id == x.printerID }) { openMonitor(p, code: model.accessCode(for: p.id)) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.title3).foregroundStyle(Theme.danger)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(x.name) braucht Hilfe").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    Text(x.text).font(.footnote).foregroundStyle(.white.opacity(0.75)).lineLimit(3).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(Theme.textSecondary)
+            }
+            .padding(14)
+            .frame(maxWidth: 520)
+            .glass(radius: 20)
+        }
+        .buttonStyle(PressStyle())
+        .padding(.horizontal, 16)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: 3D-Ansicht
@@ -156,6 +183,7 @@ struct ContentView: View {
                             .padding(.top, 4)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
+                    if let x = model.printerProblem { problemBanner(x) }
                     Spacer()
                     BottomHUD(model: model, showColors: { tab = .colors })
                         .padding(.horizontal, 20)

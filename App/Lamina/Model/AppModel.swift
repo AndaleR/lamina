@@ -75,6 +75,8 @@ final class AppModel {
     }
     /// Drucker, dessen Status gerade die Druckansicht liefert
     @ObservationIgnored var monitoredPrinter: UUID?
+    /// Ein Druck aus Lamina steht und braucht Hilfe
+    var printerProblem: PrinterProblem?
     /// Farben aus Dateien, denen eine Spule oder ein Filament zugeordnet ist
     var matchedColors: Set<String> = []
     /// Im Farben-Reiter gewählte Farbe des Modells

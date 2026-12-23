@@ -15,7 +15,15 @@ extension AppModel {
     }
 
     /// Meldung eines Druckers auf die offenen Platten anwenden
-    func printerReported(state: String, jobName: String?, printer: UUID) {
+    func printerReported(state: String, jobName: String?, error: String?, printer: UUID) {
+        if state.uppercased() == "PAUSE", let error, let p = printers.first(where: { $0.id == printer }),
+           plates.contains(where: { $0.print?.isOpen == true && $0.print?.printerID == printer }) {
+            let text = PrinterErrors.text(error, serial: p.serial) ?? "Der Drucker meldet den Fehler \(error)."
+            let now = PrinterProblem(printerID: printer, name: p.name, text: text)
+            if now != printerProblem { printerProblem = now }
+        } else if printerProblem?.printerID == printer {
+            printerProblem = nil
+        }
         var changed = false
         for p in plates {
             guard var record = p.print, record.printerID == printer else { continue }
@@ -36,7 +44,7 @@ extension AppModel {
                 let code = accessCode(for: id)
                 guard config.isComplete, !code.isEmpty,
                       let s = try? await BambuLANClient.status(config: config, accessCode: code) else { continue }
-                printerReported(state: s.state, jobName: s.jobName, printer: id)
+                printerReported(state: s.state, jobName: s.jobName, error: s.errorCode, printer: id)
             }
             try? await Task.sleep(for: .seconds(60))
         }
@@ -94,4 +102,10 @@ extension AppModel {
             try? FileManager.default.removeItem(at: url)
         }
     }
+}
+
+struct PrinterProblem: Equatable {
+    let printerID: UUID
+    let name: String
+    let text: String
 }
