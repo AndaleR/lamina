@@ -420,7 +420,8 @@ struct VertexHash {
     }
 };
 
-void writeMesh(std::string& xml, const std::vector<float>& tris) {
+// paint: Bemalung je Dreieck, nullptr = keine
+void writeMesh(std::string& xml, const std::vector<float>& tris, const std::vector<const std::string*>* paint = nullptr) {
     std::unordered_map<VertexKey, uint32_t, VertexHash> ids;
     std::vector<uint32_t> index;
     index.reserve(tris.size() / 3);
@@ -439,8 +440,10 @@ void writeMesh(std::string& xml, const std::vector<float>& tris) {
     for (size_t i = 0; i + 2 < index.size(); i += 3) {
         // Flächen ohne Ausdehnung sind im 3MF nicht erlaubt
         if (index[i] == index[i + 1] || index[i + 1] == index[i + 2] || index[i] == index[i + 2]) continue;
-        std::snprintf(buf, sizeof buf, "     <triangle v1=\"%u\" v2=\"%u\" v3=\"%u\"/>\n", index[i], index[i + 1], index[i + 2]);
+        std::snprintf(buf, sizeof buf, "     <triangle v1=\"%u\" v2=\"%u\" v3=\"%u\"", index[i], index[i + 1], index[i + 2]);
         xml += buf;
+        if (const std::string* p = paint ? (*paint)[i / 3] : nullptr) xml += " paint_color=\"" + *p + "\"";
+        xml += "/>\n";
     }
     xml += "    </triangles>\n   </mesh>\n";
 }
@@ -455,8 +458,42 @@ extern "C" int sl_3mf_write(const sl_mesh* const* meshes, const char* const* nam
         std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             "<model unit=\"millimeter\" xml:lang=\"de-DE\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n"
             " <metadata name=\"Application\">Lamina</metadata>\n <resources>\n";
+        std::string config = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n"; // Farben je Teil
+        bool colored = false;
+        int nextId = meshCount + 1;
         for (int i = 0; i < meshCount; ++i) {
             if (!meshes[i]) return -1;
+            const sw::Mesh& m = meshes[i]->m;
+            if (m.slots > 1) {
+                // Mehrfarbig: jedes Teil ein eigenes Objekt, darüber eines, das sie zusammenhält
+                colored = true;
+                const size_t nv = m.volumes(), nt = m.tris.size() / 9;
+                std::vector<std::vector<float>> tris(nv);
+                std::vector<std::vector<const std::string*>> paint(nv);
+                size_t next = 0;
+                for (size_t t = 0; t < nt; ++t) {
+                    const size_t v = m.volumeOf.empty() ? 0 : m.volumeOf[t];
+                    tris[v].insert(tris[v].end(), m.tris.begin() + static_cast<long>(t * 9), m.tris.begin() + static_cast<long>(t * 9 + 9));
+                    const bool here = next < m.paint.size() && m.paint[next].first == t;
+                    paint[v].push_back(here ? &m.paint[next].second : nullptr);
+                    if (here) ++next;
+                }
+                config += "  <object id=\"" + std::to_string(i + 1) + "\">\n    <metadata key=\"name\" value=\"" + xmlEscape(names ? names[i] : "") + "\"/>\n";
+                std::string comps;
+                auto part = [&](const std::vector<float>& t, const std::vector<const std::string*>* p, int slot, const char* kind) {
+                    const std::string id = std::to_string(nextId++);
+                    xml += "  <object id=\"" + id + "\" type=\"model\">\n";
+                    writeMesh(xml, t, p);
+                    xml += "  </object>\n";
+                    comps += "    <component objectid=\"" + id + "\"/>\n";
+                    config += "    <part id=\"" + id + "\" subtype=\"" + kind + "\">\n      <metadata key=\"extruder\" value=\"" + std::to_string(slot + 1) + "\"/>\n    </part>\n";
+                };
+                for (size_t v = 0; v < nv; ++v) part(tris[v], &paint[v], m.volumeSlot.empty() ? 0 : m.volumeSlot[v], "normal_part");
+                for (const auto& x : m.modifiers) part(x.tris, nullptr, x.slot, "modifier_part");
+                config += "  </object>\n";
+                xml += "  <object id=\"" + std::to_string(i + 1) + "\" type=\"model\" name=\"" + xmlEscape(names ? names[i] : "") + "\">\n   <components>\n" + comps + "   </components>\n  </object>\n";
+                continue;
+            }
             xml += "  <object id=\"" + std::to_string(i + 1) + "\" type=\"model\" name=\"" + xmlEscape(names ? names[i] : "") + "\">\n";
             writeMesh(xml, meshes[i]->m.tris);
             xml += "  </object>\n";
@@ -482,13 +519,15 @@ extern "C" int sl_3mf_write(const sl_mesh* const* meshes, const char* const* nam
                 "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n"
                 " <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n"
                 " <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n"
-                " <Default Extension=\"json\" ContentType=\"application/json\"/>\n</Types>\n");
+                " <Default Extension=\"json\" ContentType=\"application/json\"/>\n"
+                " <Default Extension=\"config\" ContentType=\"text/xml\"/>\n</Types>\n");
         zip.add("_rels/.rels",
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n"
                 " <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel-1\" "
                 "Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n</Relationships>\n");
         zip.add("3D/3dmodel.model", xml, true);
+        if (colored) zip.add("Metadata/model_settings.config", config + "</config>\n", true);
         if (projectJson && *projectJson) zip.add("Metadata/lamina_project.json", projectJson, true);
         zip.finish();
         *out = static_cast<uint8_t*>(std::malloc(zip.out.size()));

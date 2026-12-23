@@ -27,6 +27,18 @@ struct Mesh {
     std::vector<float> normals; // 3 pro Dreieck
     float mn[3] = {0, 0, 0};
     float mx[3] = {0, 0, 0};
+
+    // Farben: ein Netz kann aus mehreren Teilen bestehen, Dreiecke können bemalt sein
+    std::vector<uint16_t> volumeOf;                        // je Dreieck; leer = ein Teil
+    std::vector<uint8_t> volumeSlot;                       // Farbe je Teil; leer = 0
+    std::vector<std::pair<uint32_t, std::string>> paint;   // bemalte Dreiecke im Format von Bambu Studio (Zustand = Farbe + 1)
+    int slots = 1;
+    struct Modifier { std::vector<float> tris; uint8_t slot = 0; };
+    std::vector<Modifier> modifiers;                       // färben um, was in ihnen liegt
+    std::vector<std::vector<float>> display;               // Dreiecke je Farbe, nur bei slots > 1
+
+    size_t volumes() const { return volumeSlot.empty() ? 1 : volumeSlot.size(); }
+    int slotOf(size_t tri) const { return volumeSlot.empty() ? 0 : volumeSlot[volumeOf.empty() ? 0 : volumeOf[tri]]; }
 };
 
 struct IndexedMesh {
@@ -113,6 +125,30 @@ struct GcodeContext {
 // slicing.cpp
 IndexedMesh buildIndexedMesh(const Mesh& m, const double t[16]);
 Paths64 sliceMesh(const IndexedMesh& mesh, const std::vector<uint32_t>& tris, double z);
+
+// color.cpp
+// Zerlegt ein bemaltes Dreieck; emit bekommt 9 Koordinaten und den Zustand (0 = Farbe des Teils, sonst Farbe + 1)
+bool decodePaint(const std::string& code, const float tri[9], const std::function<void(const float*, int)>& emit);
+// Schreibt die Zustände um: map[Zustand] = neuer Zustand
+std::string remapPaint(const std::string& code, const std::vector<int>& map);
+std::string paintCode(int state);
+// Füllt Mesh::display
+void buildDisplay(Mesh& m);
+
+// Ein Teil auf dem Bett
+struct ColorPart {
+    IndexedMesh mesh;
+    int slot = 0;
+    int object = 0;
+    bool modifier = false;
+    struct Face { double p[9]; int slot; };
+    std::vector<Face> faces; // alle sichtbaren Flächen mit Farbe, nur bei bemalten Teilen
+};
+std::vector<ColorPart> buildParts(const Mesh& m, const double t[16], int object);
+// Teilt die Querschnitte eines bemalten Teils nach Filament auf: Ergebnis [Schicht][Filament]
+std::vector<std::vector<Paths64>> colorSlices(const ColorPart& part, const std::vector<Paths64>& slices,
+                                              const std::vector<double>& planes, const std::vector<int>& filamentOf, int filaments,
+                                              const sl_settings& s, const std::atomic<bool>& cancel);
 
 // regions.cpp
 void computeSupports(std::vector<Layer>& layers, const sl_settings& s,

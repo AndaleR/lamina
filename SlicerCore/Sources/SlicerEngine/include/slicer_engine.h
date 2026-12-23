@@ -47,6 +47,7 @@ enum { SL_SEAM_NEAREST = 0, SL_SEAM_ALIGNED = 1, SL_SEAM_REAR = 2, SL_SEAM_RANDO
 enum {
     SL_RUN_OK = 0,
     SL_RUN_CANCELLED = 1,
+    SL_RUN_OTHER_FIRST = 2, // Druck muss mit einem anderen Filament beginnen, siehe sl_slicer_first_filament
     SL_RUN_ERROR = -1
 };
 
@@ -156,6 +157,9 @@ void sl_mesh_destroy(sl_mesh* mesh);
 size_t sl_mesh_triangle_count(const sl_mesh* mesh);
 const float* sl_mesh_vertices(const sl_mesh* mesh); // 9 floats pro Dreieck
 const float* sl_mesh_normals(const sl_mesh* mesh);  // 3 floats pro Dreieck
+// Farben eines Modells: 1 = einfarbig. Bei mehreren liefert sl_mesh_color_vertices die Dreiecke einer Farbe (9 floats je Dreieck).
+int sl_mesh_color_count(const sl_mesh* mesh);
+const float* sl_mesh_color_vertices(const sl_mesh* mesh, int color, size_t* triangle_count);
 void sl_mesh_bounds(const sl_mesh* mesh, float out_min[3], float out_max[3]);
 // Bounding-Box nach Transformation (4x4, spaltenweise wie simd/SceneKit)
 void sl_mesh_transformed_bounds(const sl_mesh* mesh, const double transform[16], double out_min[3], double out_max[3]);
@@ -169,6 +173,11 @@ int sl_3mf_object_count(const sl_3mf* file);
 const char* sl_3mf_object_name(const sl_3mf* file, int index);
 int sl_3mf_object_plate(const sl_3mf* file, int index);   // 0 = unbekannt
 size_t sl_3mf_object_triangle_count(const sl_3mf* file, int index);
+// Farbe eines Modells, wie sie in der Datei steht: „#RRGGBB“ (leer = unbekannt), Material (leer = unbekannt)
+// und Nummer in der Farbliste der Datei (ab 0)
+const char* sl_3mf_color_hex(const sl_3mf* file, int index, int color);
+const char* sl_3mf_color_material(const sl_3mf* file, int index, int color);
+int sl_3mf_color_id(const sl_3mf* file, int index, int color);
 sl_mesh* sl_3mf_create_mesh(const sl_3mf* file, int index); // mit sl_mesh_destroy freigeben
 // Von Lamina gesichertes Projekt: Inhalt von Metadata/lamina_project.json, sonst NULL.
 // Die Objekte sind dann die unveränderten Netze in der gesicherten Reihenfolge.
@@ -222,6 +231,10 @@ void sl_slicer_set_filaments(sl_slicer* slicer, const sl_filament* filaments, in
 // Reinigungsturm drucken (nur mit mehreren Filamenten)
 void sl_slicer_set_prime_tower(sl_slicer* slicer, int enabled);
 // Filament des zuletzt hinzugefügten Objekts
+// Mehrfarbiges Objekt: Filament je Farbe des Modells
+void sl_slicer_set_last_object_filaments(sl_slicer* slicer, const int32_t* filament_of_color, int count);
+// Nach SL_RUN_OTHER_FIRST: Filament, das in der ersten Schicht gebraucht wird
+int sl_slicer_first_filament(const sl_slicer* slicer);
 void sl_slicer_set_last_object_filament(sl_slicer* slicer, int filament);
 // Ab Höhe z (mm, Unterkante der Schicht) werden alle Objekte mit diesem Filament gedruckt
 void sl_slicer_add_color_change(sl_slicer* slicer, double z, int filament);
