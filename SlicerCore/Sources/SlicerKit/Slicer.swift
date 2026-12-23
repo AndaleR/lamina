@@ -6,14 +6,17 @@ import SlicerEngine
 public struct SliceObject: Sendable {
     public let mesh: MeshModel
     public let transform: simd_double4x4
-    /// 0 = Hauptfilament, danach SliceSettings.extraFilaments
-    public let filament: Int
-    public init(mesh: MeshModel, transform: simd_double4x4, filament: Int = 0) {
+    /// Filament je Farbe des Modells (0 = Hauptfilament, danach SliceSettings.extraFilaments)
+    public let filaments: [Int]
+    public init(mesh: MeshModel, transform: simd_double4x4, filaments: [Int] = [0]) {
         self.mesh = mesh
         self.transform = transform
-        self.filament = filament
+        self.filaments = filaments.isEmpty ? [0] : filaments
     }
 }
+
+/// Die erste Schicht braucht ein anderes Filament als das erste im Plan
+private struct OtherFirstFilament: Error { let position: Int }
 
 public enum PathKind: Int, CaseIterable, Sendable {
     case outerWall = 0, innerWall, solidInfill, sparseInfill, support, supportInterface, skirtBrim, primeTower, overhang, bridge,
@@ -246,9 +249,20 @@ public final class SliceJob: @unchecked Sendable {
                     colorChanges: [ColorChange] = []) async throws -> SliceResult {
         try await Task.detached(priority: .userInitiated) { [self] in
             let height = objects.map { $0.mesh.bounds(transformedBy: $0.transform).max.z }.max() ?? 0
-            let plan = FilamentPlan(settings: settings, objectFilaments: objects.map(\.filament),
+            var plan = FilamentPlan(settings: settings, objectFilaments: objects.map(\.filaments),
                                     changes: colorChanges, height: height)
-            return try self.runBlocking(objects: objects, plan: plan)
+            do {
+                return try self.runBlocking(objects: objects, plan: plan)
+            } catch let e as OtherFirstFilament {
+                // Welche Farbe unten liegt, weiß erst der Kern: mit ihr beginnen
+                plan = FilamentPlan(settings: settings, objectFilaments: objects.map(\.filaments), changes: colorChanges,
+                                    height: height, first: plan.used[e.position].index)
+                do {
+                    return try self.runBlocking(objects: objects, plan: plan)
+                } catch is OtherFirstFilament {
+                    throw SlicerError.slice("Die Farben der ersten Schicht konnten nicht bestimmt werden.")
+                }
+            }
         }.value
     }
 
@@ -267,7 +281,8 @@ public final class SliceJob: @unchecked Sendable {
         for (i, o) in objects.enumerated() {
             var t = o.transform.flatColumns
             sl_slicer_add_object(p, o.mesh.ptr, &t)
-            sl_slicer_set_last_object_filament(p, Int32(plan.objectFilaments[i]))
+            let map = plan.objectFilaments[i].map { Int32($0) }
+            sl_slicer_set_last_object_filaments(p, map, Int32(map.count))
         }
         if plan.isMulti {
             guard let profile, settings.supportsMulticolor, !context.filamentChange.isEmpty else {
@@ -341,6 +356,8 @@ public final class SliceJob: @unchecked Sendable {
             return SliceResult(ptr: p, plan: plan)
         } else if Int(rc) == Int(SL_RUN_CANCELLED) {
             throw SlicerError.cancelled
+        } else if Int(rc) == Int(SL_RUN_OTHER_FIRST) {
+            throw OtherFirstFilament(position: min(plan.used.count - 1, Int(sl_slicer_first_filament(p))))
         } else {
             let msg = String(cString: sl_slicer_error(p))
             throw SlicerError.slice(msg.isEmpty ? "Slicen fehlgeschlagen." : msg)

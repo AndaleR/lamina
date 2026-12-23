@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     sl_slicer* sl = sl_slicer_create();
     std::vector<sl_mesh*> meshes;
     std::string ctxDir;
+    int item3mf = 0, shift = 0;
     int objFil = 0, multi = 0;
     bool tower = false;
     std::string nozzles;
@@ -36,6 +37,8 @@ int main(int argc, char** argv) {
         if (a == "--seam") { s.seam_position = std::atoi(argv[++i]); continue; }
         if (a == "--holes") { s.hole_offset = std::atof(argv[++i]); continue; }
         if (a == "--ctx") { ctxDir = argv[++i]; continue; }
+        if (a == "--item") { item3mf = std::atoi(argv[++i]); continue; }
+        if (a == "--shift") { shift = std::atoi(argv[++i]); continue; }
         if (a == "--fil") { objFil = std::atoi(argv[++i]); continue; }
         if (a == "--tower") { tower = true; continue; }
         if (a == "--nozzles") { nozzles = argv[++i]; continue; } // je Filament eine Ziffer, z. B. 10
@@ -58,6 +61,19 @@ int main(int argc, char** argv) {
         auto data = readFile(path.c_str());
         char err[256];
         sl_mesh* m = sl_mesh_load_stl(data.data(), data.size(), err, sizeof err);
+        std::vector<int32_t> map;
+        if (path.size() > 4 && path.compare(path.size() - 4, 4, ".3mf") == 0) { // Nummer des Objekts mit --item
+            sl_3mf* f3 = sl_3mf_load(data.data(), data.size(), err, sizeof err);
+            if (!f3) { std::fprintf(stderr, "Fehler %s: %s\n", path.c_str(), err); return 1; }
+            m = sl_3mf_create_mesh(f3, item3mf);
+            for (int c = 0; c < sl_mesh_color_count(m); ++c) {
+                size_t nc;
+                sl_mesh_color_vertices(m, c, &nc);
+                std::printf("  Farbe %d: Nr. %d %s %s, %zu Dreiecke\n", c, sl_3mf_color_id(f3, item3mf, c), sl_3mf_color_hex(f3, item3mf, c), sl_3mf_color_material(f3, item3mf, c), nc);
+                map.push_back((c + shift) % std::max(1, multi));
+            }
+            sl_3mf_destroy(f3);
+        }
         if (!m) { std::fprintf(stderr, "Fehler %s: %s\n", path.c_str(), err); return 1; }
         float mn[3], mx[3];
         sl_mesh_bounds(m, mn, mx);
@@ -67,7 +83,8 @@ int main(int argc, char** argv) {
         double t[16] = {c, sn, 0, 0, -sn, c, 0, 0, 0, 0, 1, 0,
                         x - (c * cx - sn * cy), y - (sn * cx + c * cy), -mn[2], 1};
         sl_slicer_add_object(sl, m, t);
-        sl_slicer_set_last_object_filament(sl, objFil);
+        if (map.size() > 1) sl_slicer_set_last_object_filaments(sl, map.data(), static_cast<int>(map.size()));
+        else sl_slicer_set_last_object_filament(sl, objFil);
         std::printf("%s: %zu Dreiecke\n", path.c_str(), sl_mesh_triangle_count(m));
         meshes.push_back(m);
     }

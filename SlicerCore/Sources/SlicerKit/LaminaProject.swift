@@ -4,7 +4,7 @@ import SlicerEngine
 
 /// Arbeitsstand einer Platte. Liegt als JSON in einer normalen 3MF-Datei; andere Programme sehen nur die Objekte.
 public struct LaminaProject: Codable, Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public struct Item: Codable, Sendable {
         public var name: String
@@ -17,15 +17,21 @@ public struct LaminaProject: Codable, Sendable {
         public var filament: Int
         /// Platte (ab 0); fehlt in Projekten der Version 1
         public var plate: Int?
+        /// Mehrfarbige Modelle: Filament je Farbe des Netzes und die ursprünglichen Farben
+        public var colors: [Int]?
+        public var modelColors: [ModelColor]?
 
-        public init(name: String, mesh: Int, x: Double, y: Double, rotation: [Double], scale: Double, filament: Int, plate: Int) {
+        public init(name: String, mesh: Int, x: Double, y: Double, rotation: [Double], scale: Double, filaments: [Int],
+                    modelColors: [ModelColor], plate: Int) {
             self.name = name
             self.mesh = mesh
             self.x = x
             self.y = y
             self.rotation = rotation
             self.scale = scale
-            self.filament = filament
+            filament = filaments.first ?? 0
+            colors = filaments
+            self.modelColors = modelColors.isEmpty ? nil : modelColors
             self.plate = plate
         }
     }
@@ -56,8 +62,11 @@ public struct LaminaProject: Codable, Sendable {
     private var changes: [Change]?
     private var plates: [PlateInfo]?
     public var name: String?
+    /// Farben, denen schon eine Spule zugeordnet ist
+    public var matchedColors: [String]?
 
-    public init(name: String?, settings: SliceSettings, objects: [Item], plates: [PlateInfo]) {
+    public init(name: String?, settings: SliceSettings, objects: [Item], plates: [PlateInfo], matchedColors: [String]) {
+        self.matchedColors = matchedColors
         self.name = name
         self.settings = settings
         self.objects = objects

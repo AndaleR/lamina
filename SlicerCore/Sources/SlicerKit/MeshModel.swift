@@ -21,6 +21,8 @@ public final class MeshModel: @unchecked Sendable {
     let ptr: OpaquePointer
 
     public let triangleCount: Int
+    /// Farben, in denen das Modell angelegt ist (Teile oder Bemalung); 1 = einfarbig
+    public var colorCount: Int { Int(sl_mesh_color_count(ptr)) }
     public let boundsMin: SIMD3<Float>
     public let boundsMax: SIMD3<Float>
 
@@ -68,6 +70,13 @@ public final class MeshModel: @unchecked Sendable {
     /// 3 Floats pro Dreieck
     public var normals: UnsafeBufferPointer<Float> {
         UnsafeBufferPointer(start: sl_mesh_normals(ptr), count: triangleCount * 3)
+    }
+
+    /// Dreiecke einer Farbe, 9 Floats je Dreieck
+    public func vertices(ofColor c: Int) -> UnsafeBufferPointer<Float> {
+        var n = 0
+        let p = sl_mesh_color_vertices(ptr, Int32(c), &n)
+        return UnsafeBufferPointer(start: p, count: p == nil ? 0 : n * 9)
     }
 
     /// Bounding-Box nach Anwendung einer Transformation (Bett-Koordinaten)

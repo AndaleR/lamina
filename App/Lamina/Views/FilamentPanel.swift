@@ -22,9 +22,25 @@ struct FilamentPanel: View {
         }
     }
 
-    private var targets: [PlateObject] {
-        if model.objects.count == 1 || paintAll { return model.objects }
-        return model.selected.map { [$0] } ?? model.objects
+    /// Farben, die im Modell festgelegt sind; leer = das gewählte Objekt bekommt eine Farbe
+    private var palette: [ModelColor] {
+        if let s = model.selected, s.modelColors.isEmpty { return [] }
+        return model.plateColors
+    }
+
+    private var picked: ModelColor? { palette.first { $0.id == model.pickedColor } ?? model.unmatchedColors.first ?? palette.first }
+
+    private var targets: [ColorTarget] {
+        if !palette.isEmpty, let picked { return model.targets(of: picked.id) }
+        let list = model.objects.count == 1 || paintAll ? model.objects : model.selected.map { [$0] } ?? model.objects
+        return list.flatMap(\.allColors)
+    }
+
+    private func paint(_ p: FilamentPick) {
+        let color = picked?.id
+        model.paint(p, targets: targets)
+        // Gleich zur nächsten Farbe, die noch eine Spule braucht
+        if !palette.isEmpty { model.pickedColor = model.unmatchedColors.first?.id ?? color }
     }
 
     private var trays: [AMSTray] { model.printerTrays.filter { $0.isKnownUnit } }
@@ -35,18 +51,21 @@ struct FilamentPanel: View {
             if model.settings.supportsMulticolor {
                 changeCard
             } else if model.filamentCount > 1 {
-                Card { Notice(text: "Mehrere Farben gehen mit diesem Druckermodell noch nicht.") }
+                Card {
+                    Notice(text: "Mehrere Farben gehen mit diesem Druckermodell noch nicht.")
+                    singleColorButton
+                }
             }
             usedCard
         }
-        .sensoryFeedback(.selection, trigger: model.objects.map(\.filament))
+        .sensoryFeedback(.selection, trigger: model.objects.map(\.colors))
         .task {
             if model.printerReady && model.printerTrays.isEmpty { await model.refreshTrays(silent: true) }
         }
         .sheet(item: $picker) { purpose in
             FilamentPicker(model: model, onPick: { c in
                 switch purpose {
-                case .paint: model.paint(.profile(c), targets: targets)
+                case .paint: paint(.profile(c))
                 case .change(let i): model.changeProfile(filament: i, to: c)
                 case .colorChange(let id?): model.setColorChange(id, pick: .profile(c))
                 case .colorChange(nil): model.addColorChange(z: newChangeHeight, pick: .profile(c))
@@ -60,7 +79,9 @@ struct FilamentPanel: View {
 
     private var spoolCard: some View {
         Card(targetTitle, trailing: AnyView(refreshButton)) {
-            if model.objects.count > 1 {
+            if !palette.isEmpty {
+                colorChips
+            } else if model.objects.count > 1 {
                 Picker("Ziel", selection: $paintAll) {
                     Text(model.selected?.name ?? "Auswahl").tag(false)
                     Text("Alle Objekte").tag(true)
@@ -92,7 +113,7 @@ struct FilamentPanel: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], alignment: .leading, spacing: 10) {
                             ForEach(g.trays) { t in
                                 SpoolButton(tray: t, active: model.isActive(t, for: targets)) {
-                                    withAnimation(.snappy(duration: 0.25)) { model.paint(.tray(t), targets: targets) }
+                                    withAnimation(.snappy(duration: 0.25)) { paint(.tray(t)) }
                                 }
                             }
                         }
@@ -111,9 +132,63 @@ struct FilamentPanel: View {
         }
     }
 
+    // MARK: Farben aus der Datei
+
+    private var colorChips: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(model.unmatchedColors.isEmpty
+                 ? "Tippe eine Farbe an und wähle darunter eine andere Spule."
+                 : "Wähle für jede Farbe eine Spule. Markierte Farben sind noch offen.")
+                .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 6)], alignment: .leading, spacing: 8) {
+                ForEach(palette) { c in colorChip(c) }
+            }
+            RowDivider()
+        }
+    }
+
+    private func colorChip(_ c: ModelColor) -> some View {
+        let on = c.id == picked?.id, matched = model.matchedColors.contains(c.id)
+        let filament = model.targets(of: c.id).first?.filament ?? 0
+        let tray = matched ? model.trayRef(ofFilament: filament) : nil
+        return Button { withAnimation(.snappy(duration: 0.2)) { model.pickedColor = c.id } } label: {
+            VStack(spacing: 5) {
+                Spool(hex: model.filamentColor(filament), size: 42)
+                    .padding(4)
+                    .overlay(Circle().strokeBorder(on ? Theme.accent : .clear, lineWidth: 3))
+                    // Kleiner Punkt: so ist die Farbe im Modell angelegt
+                    .overlay(alignment: .topTrailing) {
+                        if matched {
+                            Circle().fill(Color(hexString: c.hex) ?? .gray).frame(width: 14, height: 14)
+                                .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
+                        } else {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.black, Theme.warning)
+                        }
+                    }
+                Text(tray?.shortTitle ?? (matched ? "Profil" : "offen"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(matched ? (on ? .white : Theme.textSecondary) : Theme.warning)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("Farbe \(c.hex) des Modells, \(matched ? "Spule \(tray?.shortTitle ?? "aus Profil")" : "noch keine Spule")")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var singleColorButton: some View {
+        Button { withAnimation(.snappy) { model.makeSingleColor() } } label: { Label("Einfarbig drucken", systemImage: "circle.fill") }
+            .buttonStyle(SecondaryButtonStyle())
+    }
+
     private var targetTitle: String {
+        if !palette.isEmpty { return "Farben im Modell" }
         if model.objects.count == 1 { return "Farbe wählen" }
-        return targets.count == 1 ? "Farbe für dieses Objekt" : "Farbe für alle Objekte"
+        return !paintAll && model.selected != nil ? "Farbe für dieses Objekt" : "Farbe für alle Objekte"
     }
 
     private var refreshButton: some View {

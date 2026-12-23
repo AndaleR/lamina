@@ -700,8 +700,8 @@ extension AppModel {
         guard count > 0 else { return m }
         Task {
             for _ in 0..<count { await m.loadSample() }
-            m.paint(.tray(m.printerTrays[1]), targets: m.objects)
-            if count > 1 { m.paint(.tray(m.printerTrays[4]), targets: [m.objects[1]]) }
+            m.paint(.tray(m.printerTrays[1]), targets: m.objects.flatMap(\.allColors))
+            if count > 1 { m.paint(.tray(m.printerTrays[4]), targets: m.objects[1].allColors) }
             if change { m.addColorChange(z: 14, pick: .tray(m.printerTrays[4])) }
             if doSlice { m.slice() }
         }

@@ -3,6 +3,7 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -247,6 +248,9 @@ struct Component {
 struct Object3mf {
     std::vector<double> v;
     std::vector<uint32_t> tri;
+    std::vector<std::pair<uint32_t, std::string>> paint; // Dreieck → Bemalung (Bambu Studio, OrcaSlicer, PrusaSlicer)
+    std::vector<std::pair<uint32_t, uint32_t>> triColor; // Dreieck → Farbe aus dem Materialteil des 3MF-Standards
+    uint32_t color = 0;                                   // desgleichen fürs ganze Objekt, 0 = keine
     std::vector<Component> comps;
     bool hasMesh = false;
     std::string name;
@@ -260,6 +264,7 @@ struct BuildItem {
 struct ModelFile {
     std::map<long, Object3mf> objects;
     std::vector<BuildItem> build;
+    std::map<long, std::vector<uint32_t>> colorGroups; // 0xFFRRGGBB
     double unit = 1.0;
 };
 
@@ -272,8 +277,23 @@ double unitScale(std::string_view u) {
     return 1.0;
 }
 
+// „#RRGGBB“ oder „#RRGGBBAA“ → 0xFFRRGGBB, 0 = keine Farbe
+uint32_t parseColor(std::string_view v) {
+    if (v.size() < 7 || v[0] != '#') return 0;
+    const std::string h(v.substr(1, 6));
+    char* end = nullptr;
+    const unsigned long c = std::strtoul(h.c_str(), &end, 16);
+    return end && *end == 0 ? 0xFF000000u | static_cast<uint32_t>(c) : 0;
+}
+
 ModelFile parseModel(const std::string& xml) {
     ModelFile mf;
+    std::vector<uint32_t>* group = nullptr;
+    long objGroup = -1;
+    auto colorOf = [&](long g, long i) -> uint32_t {
+        auto it = mf.colorGroups.find(g);
+        return it != mf.colorGroups.end() && i >= 0 && i < static_cast<long>(it->second.size()) ? it->second[static_cast<size_t>(i)] : 0;
+    };
     std::string_view s(xml);
     size_t pos = 0;
     Tag t;
@@ -283,6 +303,7 @@ ModelFile parseModel(const std::string& xml) {
         const auto& n = t.name;
         if (t.closing) {
             if (n == "object") cur = nullptr;
+            else if (n == "colorgroup" || n == "basematerials") group = nullptr;
             else if (n == "build") inBuild = false;
             continue;
         }
@@ -296,10 +317,25 @@ ModelFile parseModel(const std::string& xml) {
                 cur->tri.push_back(static_cast<uint32_t>(a));
                 cur->tri.push_back(static_cast<uint32_t>(b));
                 cur->tri.push_back(static_cast<uint32_t>(c));
+                const uint32_t id = static_cast<uint32_t>(cur->tri.size() / 3 - 1);
+                std::string_view p = t.attr("paint_color");
+                if (p.empty()) p = t.attr("mmu_segmentation");
+                if (!p.empty()) cur->paint.emplace_back(id, std::string(p));
+                const std::string_view pid = t.attr("pid"), p1 = t.attr("p1");
+                if (!p1.empty())
+                    if (const uint32_t c1 = colorOf(pid.empty() ? objGroup : inum(pid), inum(p1))) cur->triColor.emplace_back(id, c1);
             }
+        } else if (n == "colorgroup" || n == "basematerials") {
+            group = t.selfClosing ? nullptr : &mf.colorGroups[inum(t.attr("id"))];
+        } else if (group && n == "color") {
+            group->push_back(parseColor(t.attr("color")));
+        } else if (group && n == "base") {
+            group->push_back(parseColor(t.attr("displaycolor")));
         } else if (n == "object") {
             cur = &mf.objects[inum(t.attr("id"))];
             cur->name = unescape(t.attr("name"));
+            objGroup = inum(t.attr("pid"));
+            cur->color = colorOf(objGroup, inum(t.attr("pindex")));
             if (t.selfClosing) cur = nullptr;
         } else if (n == "mesh" && cur) {
             cur->hasMesh = true;
@@ -329,7 +365,9 @@ struct sl_3mf {
     struct Item {
         std::string name;
         int plate = 0;
-        std::vector<float> tris;
+        sw::Mesh mesh;
+        struct Color { std::string hex, material; int id = 0; };
+        std::vector<Color> colors; // je Farbe des Netzes
     };
     std::vector<Item> items;
     std::string project; // Metadata/lamina_project.json
@@ -337,11 +375,29 @@ struct sl_3mf {
 
 namespace {
 
+constexpr int COLOR_BASE = 1 << 20; // Farben aus dem Materialteil: Nummern ab hier, bis sie zusammengefasst sind
+
+// Ein Objekt beim Einlesen: Farben sind noch die Nummern aus der Datei
+struct Gathered {
+    std::vector<float> tris;
+    std::vector<uint16_t> volumeOf;
+    std::vector<int> volumeColor;
+    std::vector<std::pair<uint32_t, std::string>> paint;
+    std::vector<std::pair<uint32_t, uint32_t>> triColor;
+    struct Mod { std::vector<float> tris; int color; };
+    std::vector<Mod> mods;
+};
+
+// PrusaSlicer: Teile sind Bereiche von Dreiecken eines Objekts
+struct Range { long first = 0, last = -1; int extruder = 0; bool model = true; };
+
 struct Loader {
     const Zip& zip;
     std::string rootPath;
     std::map<std::string, ModelFile> files;
     std::map<long, std::string> partSubtype; // Bambu: Teil-ID → normal_part / modifier_part …
+    std::map<long, int> objectExtruder, partExtruder; // ab 1
+    std::map<long, std::vector<Range>> ranges;
     std::string err;
 
     ModelFile* file(const std::string& path) {
@@ -353,38 +409,223 @@ struct Loader {
         return &(files[key] = parseModel(xml));
     }
 
-    // Dreiecke eines Objekts (rekursiv über Komponenten) einsammeln
-    bool collect(const std::string& path, long id, const Affine& tr, std::vector<float>& out, int depth) {
+    // Teile eines Objekts (rekursiv über Komponenten) einsammeln; color = Farbe des übergeordneten Objekts
+    bool collect(const std::string& path, long id, const Affine& tr, int color, bool modifier, Gathered& out, int depth) {
         if (depth > 16) { err = "3MF-Komponenten sind zu tief verschachtelt."; return false; }
         ModelFile* mf = file(path);
         if (!mf) return false;
         auto it = mf->objects.find(id);
         if (it == mf->objects.end()) return true; // fehlendes Objekt überspringen
         const Object3mf& o = it->second;
-        const Affine& t = tr;
-        const size_t nv = o.v.size() / 3;
-        for (size_t k = 0; k + 2 < o.tri.size(); k += 3) {
-            if (o.tri[k] >= nv || o.tri[k + 1] >= nv || o.tri[k + 2] >= nv) continue;
-            for (int j = 0; j < 3; ++j) {
-                const double* p = &o.v[o.tri[k + j] * 3];
-                float q[3];
-                t.apply(p[0], p[1], p[2], q);
-                out.insert(out.end(), q, q + 3);
+        const size_t nv = o.v.size() / 3, nt = o.tri.size() / 3;
+        if (nt) {
+            if (o.color) color = COLOR_BASE + static_cast<int>(paletteIndex(o.color));
+            const auto r = ranges.find(id);
+            const bool split = r != ranges.end() && !r->second.empty();
+            std::vector<uint32_t> at(nt, UINT32_MAX); // Dreieck der Datei → Dreieck im Ergebnis
+            std::vector<uint16_t> volume(split ? r->second.size() : 1, 0);
+            std::vector<bool> known(volume.size(), false);
+            Gathered::Mod mod{{}, color};
+            for (size_t k = 0; k < nt; ++k) {
+                const uint32_t* q = &o.tri[k * 3];
+                if (q[0] >= nv || q[1] >= nv || q[2] >= nv) continue;
+                size_t part = 0;
+                int c = color;
+                if (split) {
+                    while (part < r->second.size() && (static_cast<long>(k) < r->second[part].first || static_cast<long>(k) > r->second[part].last)) ++part;
+                    if (part == r->second.size() || !r->second[part].model) continue;
+                    if (r->second[part].extruder > 0) c = r->second[part].extruder - 1;
+                }
+                std::vector<float>& to = modifier ? mod.tris : out.tris;
+                if (!modifier) {
+                    if (!known[part]) {
+                        known[part] = true;
+                        if (out.volumeColor.size() >= 65000) { err = "Das 3MF besteht aus zu vielen Teilen."; return false; }
+                        volume[part] = static_cast<uint16_t>(out.volumeColor.size());
+                        out.volumeColor.push_back(c);
+                    }
+                    at[k] = static_cast<uint32_t>(out.volumeOf.size());
+                    out.volumeOf.push_back(volume[part]);
+                }
+                for (int j = 0; j < 3; ++j) {
+                    const double* p = &o.v[q[j] * 3];
+                    float f[3];
+                    tr.apply(p[0], p[1], p[2], f);
+                    to.insert(to.end(), f, f + 3);
+                }
+            }
+            if (modifier) { if (!mod.tris.empty()) out.mods.push_back(std::move(mod)); }
+            else {
+                for (const auto& p : o.paint) if (at[p.first] != UINT32_MAX) out.paint.emplace_back(at[p.first], p.second);
+                for (const auto& p : o.triColor) if (at[p.first] != UINT32_MAX) out.triColor.emplace_back(at[p.first], COLOR_BASE + paletteIndex(p.second));
             }
         }
         for (const auto& c : o.comps) {
             auto st = partSubtype.find(c.objectId);
-            if (st != partSubtype.end() && st->second != "normal_part") continue; // Modifier etc.
+            bool mod = modifier;
+            auto pe = partExtruder.find(c.objectId);
+            if (st != partSubtype.end() && st->second != "normal_part") {
+                // Bereiche, die nur umfärben, werden gebraucht; Stützenblocker und Ähnliches nicht
+                if (st->second != "modifier_part" || pe == partExtruder.end() || pe->second < 1) continue;
+                mod = true;
+            }
             const std::string cp = c.path.empty() ? path : c.path;
-            if (!collect(cp, c.objectId, c.transform.then(tr), out, depth + 1)) return false;
+            const int next = pe != partExtruder.end() && pe->second > 0 ? pe->second - 1 : color;
+            if (!collect(cp, c.objectId, c.transform.then(tr), next, mod, out, depth + 1)) return false;
         }
         return true;
     }
+
+    std::vector<uint32_t> palette; // Farben aus dem Materialteil
+    uint32_t paletteIndex(uint32_t c) {
+        for (size_t i = 0; i < palette.size(); ++i) if (palette[i] == c) return static_cast<uint32_t>(i);
+        palette.push_back(c);
+        return static_cast<uint32_t>(palette.size() - 1);
+    }
 };
+
+// Zustände (Farbe + 1) einer Bemalung sammeln
+void paintStates(const std::string& code, std::vector<bool>& seen) {
+    static const float t[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    sw::decodePaint(code, t, [&](const float*, int st) { if (st >= 0 && st < static_cast<int>(seen.size())) seen[static_cast<size_t>(st)] = true; });
+}
+
+// Fasst die Farben zusammen, die im Objekt wirklich sichtbar sind, und schreibt sie ins Netz
+void finishItem(sl_3mf::Item& item, Gathered&& g, const std::vector<uint32_t>& palette) {
+    sw::Mesh& m = item.mesh;
+    m.tris = std::move(g.tris);
+    if (g.volumeColor.size() > 1) m.volumeOf = std::move(g.volumeOf);
+    std::vector<bool> seen(40, false);
+    // Beschädigte Angaben weglassen: das Dreieck behält dann die Farbe seines Teils
+    const float probe[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    g.paint.erase(std::remove_if(g.paint.begin(), g.paint.end(),
+                                 [&](const auto& p) { return !sw::decodePaint(p.second, probe, [](const float*, int) {}); }), g.paint.end());
+    for (const auto& p : g.paint) paintStates(p.second, seen);
+    std::vector<int> ids; // Nummern in der Datei, aufsteigend
+    auto need = [&](int c) { if (std::find(ids.begin(), ids.end(), c) == ids.end()) ids.push_back(c); };
+    for (int c : g.volumeColor) need(c);
+    for (const auto& x : g.mods) need(x.color);
+    for (size_t st = 1; st < seen.size(); ++st) if (seen[st]) need(static_cast<int>(st) - 1);
+    for (const auto& p : g.triColor) need(static_cast<int>(p.second));
+    std::sort(ids.begin(), ids.end());
+    auto slot = [&](int c) {
+        const size_t i = static_cast<size_t>(std::find(ids.begin(), ids.end(), c) - ids.begin());
+        return static_cast<uint8_t>(std::min<size_t>(i, SL_MAX_FILAMENTS - 1)); // mehr kann kein Drucker
+    };
+    for (int c : g.volumeColor) m.volumeSlot.push_back(slot(c));
+    m.slots = static_cast<int>(std::clamp<size_t>(ids.size(), 1, SL_MAX_FILAMENTS));
+    if (m.slots > 1) {
+        std::vector<int> map(seen.size(), 0);
+        for (size_t st = 1; st < seen.size(); ++st) if (seen[st]) map[st] = slot(static_cast<int>(st) - 1) + 1;
+        for (auto& p : g.paint) m.paint.emplace_back(p.first, sw::remapPaint(p.second, map));
+        for (const auto& p : g.triColor) m.paint.emplace_back(p.first, sw::paintCode(slot(static_cast<int>(p.second)) + 1));
+        std::stable_sort(m.paint.begin(), m.paint.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        m.paint.erase(std::unique(m.paint.begin(), m.paint.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), m.paint.end());
+        for (auto& x : g.mods) m.modifiers.push_back({std::move(x.tris), slot(x.color)});
+    }
+    for (int i = 0; i < m.slots && i < static_cast<int>(ids.size()); ++i) {
+        sl_3mf::Item::Color c;
+        c.id = ids[static_cast<size_t>(i)];
+        const int p = c.id - COLOR_BASE;
+        if (p >= 0 && p < static_cast<int>(palette.size())) {
+            char hex[8];
+            std::snprintf(hex, sizeof hex, "#%06X", palette[static_cast<size_t>(p)] & 0xFFFFFF);
+            c.hex = hex;
+        }
+        item.colors.push_back(c);
+    }
+    sw::finishMesh(m);
+    sw::buildDisplay(m);
+}
+
+// Liste von Texten aus einer JSON-Datei, z. B. "filament_colour": ["#FF0000", …]
+std::vector<std::string> jsonList(const std::string& json, const std::string& key) {
+    std::vector<std::string> out;
+    size_t p = json.find("\"" + key + "\"");
+    if (p == std::string::npos) return out;
+    p = json.find_first_not_of(" \t\r\n:", p + key.size() + 2);
+    if (p == std::string::npos || json[p] != '[') return out;
+    for (++p; p < json.size() && json[p] != ']'; ++p)
+        if (json[p] == '"') {
+            const size_t e = json.find('"', p + 1);
+            if (e == std::string::npos) break;
+            out.push_back(json.substr(p + 1, e - p - 1));
+            p = e;
+        }
+    return out;
+}
+
+// Farben und Material der Filamente, wie sie das Projekt nennt
+void readPalette(const Zip& zip, std::vector<std::string>& colors, std::vector<std::string>& materials) {
+    std::string text, err;
+    if (zip.has("Metadata/project_settings.config") && zip.read("Metadata/project_settings.config", text, err)) {
+        colors = jsonList(text, "filament_colour");
+        materials = jsonList(text, "filament_type");
+    } else if (zip.has("Metadata/Slic3r_PE.config") && zip.read("Metadata/Slic3r_PE.config", text, err)) {
+        auto list = [&](const std::string& key) {
+            std::vector<std::string> v;
+            size_t p = text.find("; " + key + " = ");
+            if (p == std::string::npos) return v;
+            p += key.size() + 5;
+            const std::string line = text.substr(p, text.find_first_of("\r\n", p) - p);
+            size_t a = 0;
+            while (a <= line.size()) {
+                const size_t b = std::min(line.find(';', a), line.size());
+                std::string x = line.substr(a, b - a);
+                x.erase(std::remove(x.begin(), x.end(), '"'), x.end());
+                v.push_back(x);
+                a = b + 1;
+            }
+            return v;
+        };
+        colors = list("extruder_colour");
+        const std::vector<std::string> fil = list("filament_colour");
+        if (colors.size() < fil.size()) colors.resize(fil.size());
+        for (size_t i = 0; i < fil.size(); ++i) if (colors[i].size() < 7) colors[i] = fil[i];
+        materials = list("filament_type");
+    }
+    for (auto& c : colors) c = parseColor(c) ? c.substr(0, 7) : std::string();
+}
+
+// PrusaSlicer: Objektnamen, Teile und ihre Extruder
+void readPrusaConfig(const Zip& zip, std::map<long, std::string>& names, Loader& ld) {
+    std::string xml, err;
+    if (!zip.has("Metadata/Slic3r_PE_model.config") || !zip.read("Metadata/Slic3r_PE_model.config", xml, err)) return;
+    std::string_view s(xml);
+    size_t pos = 0;
+    Tag t;
+    long obj = -1;
+    bool inVolume = false;
+    while (nextTag(s, pos, t)) {
+        if (t.closing) {
+            if (t.name == "object") obj = -1;
+            else if (t.name == "volume") inVolume = false;
+            continue;
+        }
+        if (t.name == "object") obj = inum(t.attr("id"));
+        else if (t.name == "volume" && obj >= 0) {
+            Range r;
+            r.first = inum(t.attr("firstid"));
+            r.last = inum(t.attr("lastid"));
+            ld.ranges[obj].push_back(r);
+            inVolume = !t.selfClosing;
+        } else if (t.name == "metadata" && obj >= 0) {
+            const std::string_view key = t.attr("key"), val = t.attr("value");
+            if (inVolume) {
+                Range& r = ld.ranges[obj].back();
+                if (key == "extruder") r.extruder = static_cast<int>(inum(val));
+                else if (key == "volume_type") r.model = val == "ModelPart";
+                else if (key == "modifier" && val == "1") r.model = false;
+            } else if (key == "extruder") ld.objectExtruder[obj] = static_cast<int>(inum(val));
+            else if (key == "name") names[obj] = unescape(val);
+        }
+    }
+}
 
 // Bambu-Metadaten: Objektnamen, Teiltypen und Platten-Zuordnung
 void readBambuConfig(const Zip& zip, std::map<long, std::string>& names, std::map<long, int>& plates,
-                     std::map<long, std::string>& subtypes) {
+                     Loader& ld) {
+    auto& subtypes = ld.partSubtype;
     std::string xml, err;
     if (!zip.has("Metadata/model_settings.config") || !zip.read("Metadata/model_settings.config", xml, err)) return;
     std::string_view s(xml);
@@ -416,6 +657,7 @@ void readBambuConfig(const Zip& zip, std::map<long, std::string>& names, std::ma
             if (inPlate && !inInstance && key == "plater_id") plateId = static_cast<int>(inum(val));
             else if (inPlate && inInstance && key == "object_id") plates[inum(val)] = plateId;
             else if (!inPlate && obj >= 0 && part < 0 && key == "name") names[obj] = unescape(val);
+            else if (!inPlate && obj >= 0 && key == "extruder") (part < 0 ? ld.objectExtruder[obj] : ld.partExtruder[part]) = static_cast<int>(inum(val));
         }
     }
 }
@@ -454,8 +696,11 @@ extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, siz
 
         std::map<long, std::string> names;
         std::map<long, int> plates;
-        Loader ld{zip, root, {}, {}, {}};
-        readBambuConfig(zip, names, plates, ld.partSubtype);
+        Loader ld{zip, root, {}, {}, {}, {}, {}, {}, {}};
+        readBambuConfig(zip, names, plates, ld);
+        readPrusaConfig(zip, names, ld);
+        std::vector<std::string> colors, materials;
+        readPalette(zip, colors, materials);
 
         ModelFile* mf = ld.file(root);
         if (!mf) { setErr(ld.err); return nullptr; }
@@ -468,7 +713,10 @@ extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, siz
         if (zip.has(projectPath) && zip.read(projectPath, result->project, err) && !result->project.empty()) {
             // Eigenes Projekt: Netze unverändert übernehmen, die Anordnung steht in der Projektdatei
             build.clear();
-            for (const auto& kv : mf->objects) build.push_back({kv.first, Affine()});
+            std::vector<long> inner; // Teile mehrfarbiger Objekte
+            for (const auto& kv : mf->objects) for (const auto& c : kv.second.comps) inner.push_back(c.objectId);
+            for (const auto& kv : mf->objects)
+                if (std::find(inner.begin(), inner.end(), kv.first) == inner.end()) build.push_back({kv.first, Affine()});
         } else {
             result->project.clear();
         }
@@ -480,8 +728,17 @@ extern "C" sl_3mf* sl_3mf_load(const uint8_t* data, size_t len, char* error, siz
         int counter = 0;
         for (const auto& bi : build) {
             sl_3mf::Item item;
-            if (!ld.collect(root, bi.objectId, bi.transform.then(unitT), item.tris, 0)) { setErr(ld.err); return nullptr; }
-            if (item.tris.empty()) continue;
+            Gathered g;
+            const auto ext = ld.objectExtruder.find(bi.objectId);
+            const int first = ext != ld.objectExtruder.end() && ext->second > 0 ? ext->second - 1 : 0;
+            if (!ld.collect(root, bi.objectId, bi.transform.then(unitT), first, false, g, 0)) { setErr(ld.err); return nullptr; }
+            if (g.tris.empty()) continue;
+            finishItem(item, std::move(g), ld.palette);
+            for (auto& c : item.colors)
+                if (c.id < COLOR_BASE) {
+                    if (c.id < static_cast<int>(colors.size())) c.hex = colors[static_cast<size_t>(c.id)];
+                    if (c.id < static_cast<int>(materials.size())) c.material = materials[static_cast<size_t>(c.id)];
+                }
             ++counter;
             auto n = names.find(bi.objectId);
             item.name = n != names.end() && !n->second.empty() ? n->second : std::string();
@@ -514,16 +771,23 @@ extern "C" int sl_3mf_object_plate(const sl_3mf* f, int i) {
 }
 extern "C" const char* sl_3mf_project(const sl_3mf* f) { return f && !f->project.empty() ? f->project.c_str() : nullptr; }
 extern "C" size_t sl_3mf_object_triangle_count(const sl_3mf* f, int i) {
-    return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].tris.size() / 9 : 0;
+    return (f && i >= 0 && i < static_cast<int>(f->items.size())) ? f->items[i].mesh.tris.size() / 9 : 0;
 }
 
 extern "C" sl_mesh* sl_3mf_create_mesh(const sl_3mf* f, int i) {
     if (!f || i < 0 || i >= static_cast<int>(f->items.size())) return nullptr;
     auto mesh = new sl_mesh();
-    mesh->m.tris = f->items[i].tris;
-    sw::finishMesh(mesh->m);
+    mesh->m = f->items[i].mesh;
     return mesh;
 }
+
+static const sl_3mf::Item::Color* itemColor(const sl_3mf* f, int i, int c) {
+    if (!f || i < 0 || i >= static_cast<int>(f->items.size()) || c < 0 || c >= static_cast<int>(f->items[i].colors.size())) return nullptr;
+    return &f->items[i].colors[c];
+}
+extern "C" const char* sl_3mf_color_hex(const sl_3mf* f, int i, int c) { const auto* x = itemColor(f, i, c); return x ? x->hex.c_str() : ""; }
+extern "C" const char* sl_3mf_color_material(const sl_3mf* f, int i, int c) { const auto* x = itemColor(f, i, c); return x ? x->material.c_str() : ""; }
+extern "C" int sl_3mf_color_id(const sl_3mf* f, int i, int c) { const auto* x = itemColor(f, i, c); return x ? x->id : 0; }
 
 // Einträge eines ZIP-Archivs (z. B. Profil-Pakete aus Bambu Studio/OrcaSlicer) auslesen.
 // Ausgabe: name<0x1F>inhalt<0x1E>name<0x1F>inhalt… für alle Einträge mit passender Endung.

@@ -75,6 +75,10 @@ final class AppModel {
     }
     /// Drucker, dessen Status gerade die Druckansicht liefert
     @ObservationIgnored var monitoredPrinter: UUID?
+    /// Farben aus Dateien, denen eine Spule oder ein Filament zugeordnet ist
+    var matchedColors: Set<String> = []
+    /// Im Farben-Reiter gewählte Farbe des Modells
+    var pickedColor: String?
     @ObservationIgnored var sessionText = ""
 
     var alertMessage: String?
@@ -201,6 +205,9 @@ final class AppModel {
     /// Gibt einen Grund zurück, wenn nicht gedruckt werden soll.
     func checkBeforePrint(_ plan: FilamentPlan) async -> String? {
         guard let p = printer else { return nil }
+        if let c = unmatchedColors.first {
+            return "Für \(unmatchedColors.count == 1 ? "eine Farbe" : "\(unmatchedColors.count) Farben") des Modells\(c.hex.isEmpty ? "" : " (z. B. \(c.hex))") ist noch keine Spule gewählt. Bitte im Reiter „Farben“ zuordnen. Der Druck wurde nicht gestartet."
+        }
         let toolRack = p.source == .ams && p.amsUnit == AMSTray.toolRackId
         if printerIsToolChanger {
             let name = p.model.replacingOccurrences(of: "Bambu Lab ", with: "")
@@ -321,7 +328,7 @@ final class AppModel {
         settings.extraFilaments.remove(at: i - 1)
         for p in plates {
             for o in p.objects {
-                if o.filament == i { o.filament = 0 } else if o.filament > i { o.filament -= 1 }
+                o.colors = o.colors.map { $0 == i ? 0 : $0 > i ? $0 - 1 : $0 }
             }
             p.colorChanges = p.colorChanges.compactMap { c in
                 if c.filament == i { return nil }
@@ -355,6 +362,7 @@ final class AppModel {
             if printerTrays.isEmpty { filamentSyncMessage = "Der Drucker meldet kein eingelegtes Filament." }
             // Vom Drucker gelesene Farben sind kein Arbeitsschritt, den man rückgängig machen will
             history.commit()
+            assignModelColors()
             syncWithTrays()
             history.rebase()
         } catch {
@@ -568,6 +576,7 @@ final class AppModel {
                 }
                 let wanted = "Platte \(number)"
                 if number > 0, !plates.contains(where: { $0 !== target && $0.name == wanted }) { target.name = wanted }
+                applyFileColors(file, zip(loaded, entries.map(\.id)).map { $0 })
                 target.objects = loaded
                 target.selectedID = loaded.first?.id
                 target.colorChanges = []
@@ -580,6 +589,7 @@ final class AppModel {
             }
         }
         guard let first else { return }
+        keepColorsIfSeveral()
         if wasEmpty { projectName = fileName }
         currentPlateID = first.id
         cameraResetToken += 1
@@ -596,6 +606,7 @@ final class AppModel {
                 let name = file.entries.count == 1 ? fileName : entry.name
                 let obj = PlateObject(name: freeName(name), mesh: mesh,
                                       position: bedCenter)
+                applyFileColors(file, [(obj, i)])
                 if objects.isEmpty { cameraResetToken += 1 }
                 objects.append(obj)
                 selectedID = obj.id
@@ -603,6 +614,7 @@ final class AppModel {
                 alertMessage = error.localizedDescription
             }
         }
+        keepColorsIfSeveral()
         if objects.count > 1 { arrange() }
         mode = .prepare
         invalidateResult()
@@ -828,7 +840,7 @@ final class AppModel {
 
     func slice() {
         guard !objects.isEmpty, !isSlicing else { return }
-        let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform, filament: $0.filament) }
+        let objs = objects.map { SliceObject(mesh: $0.mesh, transform: $0.transform, filaments: $0.colors) }
         let settings = self.settings
         let changes = colorChanges
         let target = plate

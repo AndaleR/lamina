@@ -1,6 +1,22 @@
 import Foundation
 import SlicerEngine
 
+/// Eine Farbe, die im Modell schon festgelegt ist und beim Drucken durch eine Spule ersetzt wird
+public struct ModelColor: Codable, Equatable, Hashable, Identifiable, Sendable {
+    /// Gleiche Farbe derselben Datei = gleiche Kennung
+    public let id: String
+    /// „#RRGGBB“, leer = steht nicht in der Datei
+    public let hex: String
+    /// z. B. „PLA“, leer = unbekannt
+    public let material: String
+
+    public init(id: String, hex: String, material: String) {
+        self.id = id
+        self.hex = hex
+        self.material = material
+    }
+}
+
 /// Ein gelesenes 3MF (auch Bambu-Studio-Projekte mit mehreren Platten).
 public final class ThreeMFFile: @unchecked Sendable {
     public struct Entry: Identifiable, Sendable {
@@ -58,6 +74,19 @@ public final class ThreeMFFile: @unchecked Sendable {
 
     /// Plattennummern, die im Projekt vorkommen (aufsteigend)
     public var plates: [Int] { Array(Set(entries.map(\.plate))).sorted() }
+
+    private let fileID = UUID().uuidString
+
+    /// Farben eines Objekts in der Reihenfolge des Netzes
+    public func colors(at index: Int) -> [ModelColor] {
+        guard let m = sl_3mf_create_mesh(ptr, Int32(index)) else { return [] }
+        defer { sl_mesh_destroy(m) }
+        return (0..<sl_mesh_color_count(m)).map { c in
+            ModelColor(id: "\(fileID)-\(sl_3mf_color_id(ptr, Int32(index), c))",
+                       hex: String(cString: sl_3mf_color_hex(ptr, Int32(index), c)),
+                       material: String(cString: sl_3mf_color_material(ptr, Int32(index), c)))
+        }
+    }
 
     public func mesh(at index: Int) throws -> MeshModel {
         guard let m = sl_3mf_create_mesh(ptr, Int32(index)) else {

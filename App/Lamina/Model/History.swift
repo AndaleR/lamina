@@ -13,10 +13,12 @@ final class History {
         let position: SIMD2<Double>
         let rotation: SIMD3<Double>
         let scale: Double
-        let filament: Int
+        let colors: [Int]
+        let modelColors: [ModelColor]
         static func == (a: Item, b: Item) -> Bool {
             a.object === b.object && a.name == b.name && a.position == b.position && a.rotation == b.rotation
-                && a.scale == b.scale && a.filament == b.filament
+                && a.scale == b.scale && a.colors == b.colors
+                && a.modelColors == b.modelColors
         }
     }
 
@@ -134,7 +136,8 @@ final class History {
         let p = m.printer
         return State(plates: m.plates.map { p in
             PlateState(plate: p, name: p.name, items: p.objects.map {
-                Item(object: $0, name: $0.name, position: $0.position, rotation: $0.rotation, scale: $0.scale, filament: $0.filament)
+                Item(object: $0, name: $0.name, position: $0.position, rotation: $0.rotation, scale: $0.scale, colors: $0.colors,
+                     modelColors: $0.modelColors)
             }, changes: p.colorChanges)
         }, currentPlate: m.plate.id, settings: m.settings, printerID: p?.id, source: p?.source, slot: p?.amsSlot, unit: p?.amsUnit)
     }
@@ -158,7 +161,8 @@ final class History {
                 o.position = i.position
                 if o.rotation != i.rotation { o.rotation = i.rotation }
                 if o.scale != i.scale { o.scale = i.scale }
-                o.filament = i.filament
+                o.colors = i.colors
+                o.modelColors = i.modelColors
             }
             let p = ps.plate
             p.name = ps.name

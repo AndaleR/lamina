@@ -8,7 +8,34 @@
 #include <string>
 #include <vector>
 static std::vector<uint8_t> file(const char* p) { std::ifstream f(p, std::ios::binary); return {(std::istreambuf_iterator<char>(f)), {}}; }
+// Mehrfarbiges 3MF: Farben müssen Schreiben und Lesen überstehen
+static int colors(const char* path) {
+    auto d = file(path); char err[256] = {0};
+    sl_3mf* f = sl_3mf_load(d.data(), d.size(), err, sizeof err);
+    if (!f) { std::printf("%s: %s\n", path, err); return 1; }
+    sl_mesh* m = sl_3mf_create_mesh(f, 0);
+    const sl_mesh* list[2] = {m, m}; const char* names[2] = {"A", "B"}; const int32_t items[2] = {0, 1};
+    double t[32] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 1,0,0,0, 0,1,0,0, 0,0,1,0, 50,0,0,1};
+    uint8_t* out = nullptr; size_t n = 0; int bad = 0;
+    if (sl_3mf_write(list, names, 2, items, t, 2, "{}", &out, &n)) return 1;
+    std::ofstream("farbprojekt.3mf", std::ios::binary).write((char*)out, (std::streamsize)n);
+    sl_3mf* g = sl_3mf_load(out, n, err, sizeof err);
+    if (!g || sl_3mf_object_count(g) != 2) { std::printf("%s: %d Objekte %s\n", path, g ? sl_3mf_object_count(g) : -1, err); return 1; }
+    for (int i = 0; i < 2; ++i) {
+        sl_mesh* b = sl_3mf_create_mesh(g, i);
+        if (sl_mesh_color_count(b) != sl_mesh_color_count(m)) { std::printf("%s: %d statt %d Farben\n", path, sl_mesh_color_count(b), sl_mesh_color_count(m)); ++bad; }
+        for (int c = 0; c < sl_mesh_color_count(m); ++c) {
+            size_t x, y; const float *p = sl_mesh_color_vertices(m, c, &x), *q = sl_mesh_color_vertices(b, c, &y);
+            if (x != y || (x && std::memcmp(p, q, x * 36))) { std::printf("%s: Farbe %d weicht ab (%zu/%zu)\n", path, c, x, y); ++bad; }
+        }
+        sl_mesh_destroy(b);
+    }
+    std::printf("%s: %d Farben %s\n", path, sl_mesh_color_count(m), bad ? "FEHLER" : "in Ordnung");
+    sl_free(out); sl_mesh_destroy(m); sl_3mf_destroy(f); sl_3mf_destroy(g);
+    return bad;
+}
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strstr(argv[1], ".3mf")) { int r = 0; for (int a = 1; a < argc; ++a) r += colors(argv[a]); return r; }
     int bad = 0;
     std::vector<const sl_mesh*> meshes; std::vector<const char*> names; std::vector<int32_t> items; std::vector<double> tr;
     char err[256] = {0};

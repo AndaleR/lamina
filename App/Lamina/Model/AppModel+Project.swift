@@ -21,12 +21,13 @@ extension AppModel {
                 if index == meshes.count { meshes.append(o.mesh) }
                 items.append(.init(name: o.name, mesh: index, x: o.position.x, y: o.position.y,
                                    rotation: [o.rotation.x, o.rotation.y, o.rotation.z], scale: o.scale,
-                                   filament: o.filament, plate: n))
+                                   filaments: o.colors, modelColors: o.modelColors, plate: n))
                 transforms.append(shift * o.transform)
             }
         }
         let infos = plates.map { LaminaProject.PlateInfo(name: $0.name, colorChanges: $0.colorChanges, print: $0.print) }
-        return (LaminaProject(name: projectName, settings: settings, objects: items, plates: infos), meshes, transforms)
+        return (LaminaProject(name: projectName, settings: settings, objects: items, plates: infos,
+                              matchedColors: matchedColors.sorted()), meshes, transforms)
     }
 
     /// Schreibt den Arbeitsstand im Hintergrund in eine 3MF-Datei
@@ -57,6 +58,7 @@ extension AppModel {
         var notes: [String] = []
         var s = project.settings
         let known = s.printerModelInfo != nil
+        var sameModel = true
         let oldCenter = SIMD2(s.bedOriginX + s.bedSizeX / 2, s.bedOriginY + s.bedSizeY / 2)
 
         if !known || printer?.model != s.printerModel {
@@ -64,6 +66,7 @@ extension AppModel {
                 selectedPrinterID = match.id
             } else {
                 // Kein solcher Drucker eingerichtet: auf den gewählten umstellen
+                sameModel = false
                 let wanted = printer?.model ?? settings.printerModel
                 let old = s.printerModel.replacingOccurrences(of: "Bambu Lab ", with: "")
                 if known { s.selectPrinter(wanted) } else { s = SliceSettings.standard(printer: wanted) }
@@ -82,12 +85,17 @@ extension AppModel {
         let shift = SIMD2(s.bedOriginX + s.bedSizeX / 2, s.bedOriginY + s.bedSizeY / 2) - oldCenter
         for (o, item) in zip(loaded, project.objects) {
             o.position = SIMD2(item.x, item.y) + shift
-            o.filament = (0..<filaments).contains(item.filament) ? item.filament : 0
+            let list = item.colors ?? [item.filament]
+            o.colors = o.colors.indices.map { list.indices.contains($0) && (0..<filaments).contains(list[$0]) ? list[$0] : 0 }
+            o.modelColors = item.modelColors?.count == o.colors.count ? item.modelColors ?? [] : []
         }
         let opened = makePlates(project, loaded)
         for q in opened { q.colorChanges = q.colorChanges.filter { (0..<filaments).contains($0.filament) } }
         settings = s
         plates = opened
+        // Auf einem anderen Drucker liegen andere Spulen
+        if sameModel { matchedColors.formUnion(project.matchedColors ?? []) } else { matchedColors.subtract(project.matchedColors ?? []) }
+        assignModelColors()
         // Bei der ersten Platte weitermachen, die noch nicht gedruckt ist
         currentPlateID = (opened.first { $0.print == nil && !$0.objects.isEmpty } ?? opened[0]).id
         projectName = p.isSession ? project.name : p.fileName

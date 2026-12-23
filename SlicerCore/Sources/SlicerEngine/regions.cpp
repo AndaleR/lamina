@@ -638,7 +638,10 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
                         const std::vector<Layer>* whole) {
     Layer& L = layers[li];
     const double w = L.w;
-    const Paths64 slice = li == 0 ? elephantFoot(L.slice, s.elephant_foot, w) : L.slice;
+    // Bei mehreren Farben nur den Rand des ganzen Modells einrücken, nicht die Grenzen zwischen den Farben
+    const Paths64 slice = li != 0 || s.elephant_foot <= 0 ? L.slice
+        : whole ? Intersect(L.slice, elephantFoot((*whole)[0].slice, s.elephant_foot, w), FillRule::NonZero)
+                : elephantFoot(L.slice, s.elephant_foot, w);
     std::vector<ToolPath> out;
     Point64 pos(0, 0);
 
@@ -866,15 +869,16 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             }
         }
         // … und die erste geschlossene Schicht über dem Infill, mit rundem Strang gespannt
-        if (li > 0 && dens < 0.99 && !solid.empty() && !layers[li - 1].internal.empty()) {
+        const Layer* prev = li > 0 ? &(whole ? *whole : layers)[li - 1] : nullptr;
+        if (prev && dens < 0.99 && !solid.empty() && !prev->internal.empty()) {
             const double nd = s.nozzle_diameter, bsp = nd + 0.05;
-            const Paths64 inner = offset(layers[li - 1].slice, -inset);
-            Paths64 over = Intersect(Intersect(solid, layers[li - 1].internal, FillRule::NonZero), inner, FillRule::NonZero);
+            const Paths64 inner = offset(prev->slice, -inset);
+            Paths64 over = Intersect(Intersect(solid, prev->internal, FillRule::NonZero), inner, FillRule::NonZero);
             over = opening(over, w * 1.5);
             for (const auto& a : splitIslands(over)) {
                 const Paths64 area = Intersect(offset(a, 1.0), solid, FillRule::NonZero);
                 const double ang = dens > 0.001 ? angleOverInfill(s, li)
-                                                : bridgeAngle(a, Difference(layers[li - 1].slice, a, FillRule::NonZero), w);
+                                                : bridgeAngle(a, Difference(prev->slice, a, FillRule::NonZero), w);
                 const Paths64 reach = Intersect(offset(area, w * 0.6), offset(island, -(innerEdge - w * 0.15)), FillRule::NonZero);
                 const size_t first = out.size();
                 orderLines(clipOpen(extendEnds(fillLines(area, ang, bsp), w), reach), SL_PATH_BRIDGE, nd * 3.0, area, pos, out);
