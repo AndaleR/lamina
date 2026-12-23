@@ -71,8 +71,8 @@ public struct FilamentPlan: Sendable {
     }
 
     public let used: [Used]
-    /// je Objekt: Position in `used`
-    public let objectFilaments: [Int]
+    /// je Objekt und Farbe des Modells: Position in `used`
+    public let objectFilaments: [[Int]]
     /// filament = Position in `used`
     public let changes: [ColorChange]
 
@@ -81,18 +81,20 @@ public struct FilamentPlan: Sendable {
     /// Werden beide Düsen benutzt?
     public var usesTwoNozzles: Bool { Set(used.map { $0.settings.resolvedProfile?.extruder ?? 0 }).count > 1 }
 
-    public init(settings: SliceSettings, objectFilaments: [Int] = [], changes: [ColorChange] = [], height: Double = 0) {
+    public init(settings: SliceSettings, objectFilaments: [[Int]] = [], changes: [ColorChange] = [], height: Double = 0,
+                first: Int? = nil) {
         let count = settings.extraFilaments.count + 1
-        let objects = objectFilaments.map { (0..<count).contains($0) ? $0 : 0 }
+        let objects = objectFilaments.map { $0.map { (0..<count).contains($0) ? $0 : 0 } }
         // Filamente der Objekte zuerst: damit beginnt die erste Schicht
-        var order = Array(Set(objects)).sorted()
+        var order = Array(Set(objects.flatMap { $0 })).sorted()
         if order.isEmpty { order = [0] }
         let valid = changes
             .filter { $0.z > 1e-6 && $0.z < height - settings.layerHeight * 0.5 && (0..<count).contains($0.filament) }
             .sorted { $0.z < $1.z }
         for c in valid where !order.contains(c.filament) { order.append(c.filament) }
+        if let first, let i = order.firstIndex(of: first) { order.insert(order.remove(at: i), at: 0) }
         used = order.map { Used(index: $0, settings: settings.withFilament($0)) }
-        self.objectFilaments = objects.map { o in order.firstIndex(of: o) ?? 0 }
+        self.objectFilaments = objects.map { $0.map { o in order.firstIndex(of: o) ?? 0 } }
         self.changes = valid.map { c in ColorChange(z: c.z, filament: order.firstIndex(of: c.filament) ?? 0) }
     }
 

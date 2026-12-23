@@ -255,13 +255,15 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
                 let base = geometryCache[key] ?? SceneCoordinator.meshGeometry(o.mesh)
                 geometryCache[key] = base
                 guard let geo = base.copy() as? SCNGeometry else { continue }
-                let mat = SCNMaterial()
-                mat.lightingModel = .physicallyBased
-                mat.roughness.contents = 0.5
-                mat.metalness.contents = 0.0
-                mat.isDoubleSided = true
-                mat.shaderModifiers = [.surface: SceneCoordinator.heightColors]
-                geo.materials = [mat]
+                geo.materials = o.colors.map { _ in
+                    let mat = SCNMaterial()
+                    mat.lightingModel = .physicallyBased
+                    mat.roughness.contents = 0.5
+                    mat.metalness.contents = 0.0
+                    mat.isDoubleSided = true
+                    mat.shaderModifiers = [.surface: SceneCoordinator.heightColors]
+                    return mat
+                }
                 node = SCNNode(geometry: geo)
                 node.name = o.id.uuidString
                 objectsRoot.addChildNode(node)
@@ -280,12 +282,16 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
             node.opacity = inPreview ? 0.25 : 1.0
 
             let fits = o.fits(bedX: s.bedSizeX, bedY: s.bedSizeY, maxZ: s.maxHeight)
-            let mat = node.geometry?.firstMaterial
-            mat?.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: model.filamentColor(o.filament))
-                                         : UIColor(red: 0.85, green: 0.18, blue: 0.2, alpha: 1)
-            applyHeightColors(mat, active: fits)
-            mat?.emission.contents = (o.id == selected && !inPreview)
-                ? UIColor(red: 0.30, green: 0.12, blue: 0.0, alpha: 1) : UIColor.black
+            for (i, mat) in (node.geometry?.materials ?? []).enumerated() {
+                let filament = o.colors.indices.contains(i) ? o.colors[i] : o.filament
+                mat.diffuse.contents = fits ? SceneCoordinator.displayColor(hex: model.filamentColor(filament))
+                                            : UIColor(red: 0.85, green: 0.18, blue: 0.2, alpha: 1)
+                applyHeightColors(mat, active: fits)
+                // Mehrfarbige Modelle beim Auswählen kaum tönen, sonst stimmen die Farben nicht mehr
+                let glow: CGFloat = o.colors.count > 1 ? 0.25 : 1
+                mat.emission.contents = (o.id == selected && !inPreview)
+                    ? UIColor(red: 0.30 * glow, green: 0.12 * glow, blue: 0.0, alpha: 1) : UIColor.black
+            }
             node.castsShadow = !inPreview
         }
     }
@@ -449,6 +455,10 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         }
         if let id = objectID(at: g.location(in: v), in: v) {
             model.selectedID = id
+            // Angetippte Farbe gleich zum Tauschen auswählen
+            if let hit = hitTest(g.location(in: v), in: v), let o = model.selected, o.modelColors.indices.contains(hit.geometryIndex) {
+                model.pickedColor = o.modelColors[hit.geometryIndex].id
+            }
         } else {
             model.selectedID = nil
         }
@@ -684,7 +694,36 @@ final class SceneCoordinator: NSObject, UIGestureRecognizerDelegate {
         return geo
     }
 
+    /// Mehrfarbiges Modell: ein Element je Farbe, damit jede ihr eigenes Material bekommt
+    static func coloredGeometry(_ mesh: MeshModel) -> SCNGeometry {
+        var pos: [Float] = [], nor: [Float] = []
+        var elements: [SCNGeometryElement] = []
+        pos.reserveCapacity(mesh.triangleCount * 9)
+        nor.reserveCapacity(mesh.triangleCount * 9)
+        for c in 0..<mesh.colorCount {
+            let v = mesh.vertices(ofColor: c)
+            let first = UInt32(pos.count / 3)
+            pos.append(contentsOf: v)
+            for t in stride(from: 0, to: v.count, by: 9) {
+                let a = SIMD3(v[t], v[t + 1], v[t + 2]), b = SIMD3(v[t + 3], v[t + 4], v[t + 5]), d = SIMD3(v[t + 6], v[t + 7], v[t + 8])
+                let n = simd_cross(b - a, d - a), l = simd_length(n)
+                let u = l > 0 ? n / l : SIMD3<Float>(0, 0, 1)
+                for _ in 0..<3 { nor.append(u.x); nor.append(u.y); nor.append(u.z) }
+            }
+            // Eine Farbe kann nur innen vorkommen: dann ein leeres Dreieck, damit die Zählung stimmt
+            let indices = v.isEmpty ? [0, 0, 0] : Array(first..<UInt32(pos.count / 3))
+            elements.append(SCNGeometryElement(indices: indices, primitiveType: .triangles))
+        }
+        func source(_ a: [Float], _ s: SCNGeometrySource.Semantic) -> SCNGeometrySource {
+            SCNGeometrySource(data: a.withUnsafeBufferPointer { Data(buffer: $0) }, semantic: s, vectorCount: a.count / 3,
+                              usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: MemoryLayout<Float>.size,
+                              dataOffset: 0, dataStride: MemoryLayout<Float>.size * 3)
+        }
+        return SCNGeometry(sources: [source(pos, .vertex), source(nor, .normal)], elements: elements)
+    }
+
     static func meshGeometry(_ mesh: MeshModel) -> SCNGeometry {
+        if mesh.colorCount > 1 { return coloredGeometry(mesh) }
         let n = mesh.triangleCount
         let v = mesh.vertices
         let nm = mesh.normals

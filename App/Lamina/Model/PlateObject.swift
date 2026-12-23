@@ -10,8 +10,11 @@ final class PlateObject: Identifiable {
     var name: String
     let mesh: MeshModel
 
-    /// 0 = Hauptfilament, danach SliceSettings.extraFilaments
-    var filament = 0
+    /// Filament je Farbe des Modells (0 = Hauptfilament, danach SliceSettings.extraFilaments); einfarbig = ein Eintrag
+    var colors: [Int]
+    /// Farben, wie sie in der Datei festgelegt sind, passend zu `colors`; leer = keine Angabe
+    var modelColors: [ModelColor] = []
+    var filament: Int { colors.first ?? 0 }
 
     var position: SIMD2<Double>
     /// Drehung in Grad um X, Y, Z (Reihenfolge: X, dann Y, dann Z)
@@ -29,6 +32,7 @@ final class PlateObject: Identifiable {
         self.name = name
         self.mesh = mesh
         self.position = position
+        colors = Array(repeating: 0, count: mesh.colorCount)
         updateBase()
     }
 
@@ -36,7 +40,8 @@ final class PlateObject: Identifiable {
         let o = PlateObject(name: name, mesh: mesh, position: position + SIMD2(10, 10))
         o.rotation = rotation
         o.scale = scale
-        o.filament = filament
+        o.colors = colors
+        o.modelColors = modelColors
         return o
     }
 

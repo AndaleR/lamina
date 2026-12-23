@@ -68,7 +68,11 @@ private struct ObjectRow: View {
                 }
                 Spacer()
                 if model.filamentCount > 1 {
-                    FilamentSwatch(hex: model.filamentColor(object.filament), size: 16)
+                    HStack(spacing: -5) {
+                        ForEach(Array(Set(object.colors)).sorted().prefix(5), id: \.self) { i in
+                            FilamentSwatch(hex: model.filamentColor(i), size: 16)
+                        }
+                    }
                 }
                 if !fits {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)

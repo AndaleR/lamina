@@ -13,6 +13,7 @@ für alle aktuellen Bambu-Lab-Drucker, mit Direktdruck im LAN und Anbindung an B
 - Dünne Wände und schmale Lücken mit angepasster Bahnbreite, wählbare Nahtposition, Lochausgleich
 - Gleichmäßige Oberseiten, auf Wunsch gebügelt
 - Gerade Stützen oder Baumstützen
+- Mehrfarbige 3MF-Dateien aus Bambu Studio, OrcaSlicer und PrusaSlicer: Teile, bemalte Flächen und Umfärbe-Bereiche behalten ihre Farben, jede lässt sich einer Spule zuordnen
 - Mehrere Platten nebeneinander (auch aus 3MF-Projekten), gedruckte Platten werden markiert
 - Projekte sichern und öffnen (3MF, die Objekte lesen auch andere Slicer)
 - Rückgängig/Wiederholen, Fläche antippen und auflegen
@@ -69,6 +70,7 @@ SlicerCore/                    Swift-Package
     slicing.cpp                Mesh-Indizierung, Schnitt mit Z-Ebenen
     medial.cpp                 Mittellinien für dünne Stellen
     tree.cpp                   Baumstützen
+    color.cpp                  Farben im Modell: Bemalung lesen, Querschnitte aufteilen
     regions.cpp                Wände, Top/Bottom, Infill (Gitter, Linien, Dreiecke, Wabe, Gyroid, Kubisch, Konzentrisch), Stützen, Skirt/Brim
     gcode.cpp                  G-Code, Zeitschätzung, Lüfter, Wischen, Druckervorlagen
     templ.cpp                  Auswertung der Bambu-Studio-Vorlagen
@@ -91,6 +93,6 @@ clang++ -std=c++17 -O2 -I Sources/SlicerEngine/include -I Sources/SlicerEngine -
 
 ## Grenzen
 
-- Mehrfarbdruck: ein Filament pro Objekt oder Farbwechsel ab einer Höhe, über das AMS oder mit beiden Düsen (X2D, H2D); kein Bemalen, nicht für P3C/H3C/H2C
+- Mehrfarbdruck: Farben aus der Datei, ein Filament pro Objekt oder Farbwechsel ab einer Höhe, über das AMS oder mit beiden Düsen (X2D, H2D); kein eigenes Bemalen, nicht für P3C/H3C/H2C
 - Kein Bemalen von Stützen und Nähten, keine Einstellungen je Objekt
 - Bambuddy-Warteschlange über die REST-API (statt virtuellem Drucker) ist noch nicht eingebaut
