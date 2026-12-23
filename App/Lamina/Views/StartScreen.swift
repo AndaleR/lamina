@@ -5,6 +5,7 @@ struct StartScreen: View {
     let model: AppModel
     @Binding var importing: Bool
     @State private var shown = false
+    @State private var showAbout = false
     @State private var session = AppModel.savedSession
 
     var body: some View {
@@ -67,8 +68,17 @@ struct StartScreen: View {
                     }
                 }
             }
+
+            Button("Über Lamina, Lizenzen und Quellcode") { showAbout = true }
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .hoverEffect()
         }
         .padding(24)
+        .sheet(isPresented: $showAbout) { AboutView() }
         .opacity(shown ? 1 : 0)
         .scaleEffect(shown ? 1 : 0.97)
         .onAppear { withAnimation(.smooth(duration: 0.6)) { shown = true } }

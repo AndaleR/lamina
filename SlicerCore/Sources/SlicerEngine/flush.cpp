@@ -1,6 +1,6 @@
 // Lamina – Spülmengen beim Filamentwechsel.
 // Messwerte und Farbabstand (CIEDE2000) aus Bambu Studio (resources/flush, FlushVolPredictor.cpp),
-// AGPL-3.0, Copyright Bambu Lab und Mitwirkende.
+// AGPL-3.0, Copyright Bambu Lab und Mitwirkende. Für Lamina angepasst am 22.12.2026.
 #include "engine.hpp"
 
 #include <algorithm>

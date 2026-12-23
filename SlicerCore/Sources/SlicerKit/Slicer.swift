@@ -164,7 +164,8 @@ public final class SliceResult: @unchecked Sendable {
                         (o.projectSettingsJSON ?? "").withCString { ps in
                           o.bedType.withCString { bed in
                             o.objectName.withCString { objName in
-                            return fils.withUnsafeBufferPointer { filBuf in
+                            return LaminaInfo.version.withCString { ver in
+                            fils.withUnsafeBufferPointer { filBuf in
                             masks.withUnsafeBufferPointer { maskBuf in
                             var info = sl_package_info(
                                 print_time_s: printTime, filament_g: filamentGrams,
@@ -180,10 +181,12 @@ public final class SliceResult: @unchecked Sendable {
                                 filaments: filBuf.baseAddress, filament_count: Int32(filBuf.count),
                                 layer_masks: maskBuf.baseAddress,
                                 filament_sequence: seq, filament_sequence_count: seqCount,
-                                nozzle: Int32(plan.used.first?.settings.resolvedProfile?.packageNozzle ?? 0))
+                                nozzle: Int32(plan.used.first?.settings.resolvedProfile?.packageNozzle ?? 0),
+                                app_version: ver)
                             return gcode.withUnsafeBytes { raw in
                                 sl_package_gcode3mf(raw.bindMemory(to: CChar.self).baseAddress, raw.count, &info,
                                                     &out, &outLen, &md5)
+                            }
                             }
                             }
                             }

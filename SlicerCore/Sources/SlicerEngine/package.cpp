@@ -214,6 +214,10 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
 
         const sl_package_info def = {};
         const sl_package_info& in = info ? *info : def;
+        std::string appVersion;
+        for (const char* c = in.app_version ? in.app_version : ""; *c; ++c)
+            if ((*c >= '0' && *c <= '9') || *c == '.') appVersion += *c;
+        if (appVersion.empty()) appVersion = "0";
         const double nd = in.nozzle_diameter > 0 ? in.nozzle_diameter : 0.4;
         const std::string bedType = xmlEscape(in.bed_type && in.bed_type[0] ? in.bed_type : "textured_plate");
         const std::string rawName = in.object_name && in.object_name[0] ? in.object_name : "Lamina";
@@ -385,7 +389,9 @@ extern "C" int sl_package_gcode3mf(const char* gcode, size_t len, const sl_packa
               "<config>\n"
               "  <header>\n"
               "    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n"
+              // Formatstand, zu dem die Datei kompatibel ist; OrcaSlicer kennzeichnet sich genauso
               "    <header_item key=\"X-BBL-Client-Version\" value=\"02.09.01.70\"/>\n"
+              "    <header_item key=\"Lamina-Version\" value=\"" + appVersion + "\"/>\n"
               "  </header>\n" + plate + "</config>\n", true);
         z.finish();
 

@@ -319,6 +319,7 @@ typedef struct sl_package_info {
     const int* filament_sequence;       // geladene Filamente in Reihenfolge, 0-basiert
     size_t filament_sequence_count;
     int nozzle;                         // Düse bei nur einem Filament (0 oder 1)
+    const char* app_version;            // Version von Lamina, z. B. "1.0.19"
 } sl_package_info;
 
 // Verpackt G-Code als .gcode.3mf. *out mit sl_free freigeben. md5_hex: MD5 des G-Codes (Großbuchstaben).
