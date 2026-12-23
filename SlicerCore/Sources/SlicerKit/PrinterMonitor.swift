@@ -29,6 +29,8 @@ public struct JobStatus: Sendable, Equatable {
     public var lightNodes: [String] = []
     /// Fehlercode in der Schreibweise des Druckers, z. B. „0300-8003“
     public var errorCode: String?
+    /// Weitere Meldungen des Druckers, die wichtigsten zuerst
+    public var alerts: [PrinterAlertCode] = []
 
     public init() {}
 
@@ -90,11 +92,16 @@ struct ReportMerger {
                 s.lightOn = chamber.contains { ($0["mode"] as? String) == "on" }
             }
         }
-        if let e = Self.num(p["print_error"]), e > 0, e <= Double(UInt32.max) {
-            let v = UInt32(e)
-            s.errorCode = String(format: "%04X-%04X", v >> 16, v & 0xFFFF)
-        }
+        s.alerts = (p["hms"] as? [Any] ?? []).compactMap(PrinterAlertCode.init).sorted { $0.level < $1.level }
+        s.errorCode = Self.errorCode(p["print_error"])
         return s
+    }
+
+    /// „1200-8006“, nil = kein Fehler
+    static func errorCode(_ v: Any?) -> String? {
+        guard let e = num(v), e > 0, e <= Double(UInt32.max) else { return nil }
+        let c = UInt32(e)
+        return String(format: "%04X-%04X", c >> 16, c & 0xFFFF)
     }
 
     static func num(_ v: Any?) -> Double? {
@@ -153,6 +160,10 @@ struct ReportMerger {
 
 public enum PrinterCommand: Sendable, Equatable {
     case pause, resume, stop
+    /// Filament nach einem Fehler erneut einziehen
+    case retryFilament
+    /// Bestätigt, dass Filament aus der Düse kommt
+    case filamentDone
     case light(on: Bool, nodes: [String])
 }
 
@@ -220,6 +231,8 @@ extension BambuLANClient {
             case .pause: try run("print", "pause", ["param": ""])
             case .resume: try run("print", "resume", ["param": ""])
             case .stop: try run("print", "stop", ["param": ""])
+            case .retryFilament: try run("print", "ams_control", ["param": "resume"])
+            case .filamentDone: try run("print", "ams_control", ["param": "done"])
             case .light(let on, let nodes):
                 for n in nodes.isEmpty ? ["chamber_light"] : nodes {
                     try run("system", "ledctrl", ["led_node": n, "led_mode": on ? "on" : "off", "led_on_time": 500,

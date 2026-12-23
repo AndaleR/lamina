@@ -118,8 +118,13 @@ struct MonitorView: View {
         VStack(spacing: 12) {
             progressCard
             if let e = s.errorCode, s.isActive || s.state == "FAILED" {
-                Notice(text: "Der Drucker meldet den Fehler \(e). Näheres steht auf seinem Display.",
-                       symbol: "exclamationmark.triangle.fill", tint: Theme.danger)
+                errorCard(e)
+            }
+            ForEach(otherAlerts) { a in
+                Notice(text: PrinterErrors.text(a.code, serial: monitor.printer.serial).map { $0 + " (\(a.display))" }
+                       ?? "Der Drucker meldet \(a.display). Näheres steht auf seinem Display.",
+                       symbol: a.level <= 2 ? "exclamationmark.triangle.fill" : "info.circle.fill",
+                       tint: a.level <= 2 ? Theme.danger : a.level == 3 ? Theme.warning : Theme.info)
             }
             if let p = monitor.statusProblem {
                 Notice(text: p + " Neuer Versuch läuft.", symbol: "wifi.exclamationmark", tint: Theme.warning)
@@ -130,6 +135,44 @@ struct MonitorView: View {
                     ForEach(s.temperatures) { t in
                         ValueRow(title: t.name, value: temperature(t))
                     }
+                }
+            }
+        }
+    }
+
+    /// Höchstens vier, ohne den schon genannten Fehler
+    private var otherAlerts: [PrinterAlertCode] {
+        let serial = monitor.printer.serial
+        let main = s.errorCode.flatMap { PrinterErrors.text($0, serial: serial) }
+        var seen = Set<String>()
+        return Array(s.alerts.filter { a in
+            let t = PrinterErrors.text(a.code, serial: serial)
+            return (t == nil || t != main) && seen.insert(t ?? a.code).inserted
+        }.prefix(4))
+    }
+
+    /// Fehler im Klartext, dazu die Handgriffe, die der Drucker dafür anbietet
+    private func errorCard(_ code: String) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                    Text(PrinterErrors.text(code, serial: monitor.printer.serial)
+                         ?? "Der Drucker meldet einen Fehler, zu dem Lamina keinen Text kennt. Näheres steht auf seinem Display.")
+                        .font(.body.weight(.medium)).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Fehlercode \(code)").font(.caption).monospacedDigit().foregroundStyle(Theme.textSecondary).textSelection(.enabled)
+                if s.isPaused && PrinterErrors.canRetryFilament(code) {
+                    HStack(spacing: 10) {
+                        if PrinterErrors.asksForExtrusion(code) {
+                            control("Filament kommt", "checkmark", busy: monitor.pending == .filamentDone) { Task { await monitor.send(.filamentDone) } }
+                        }
+                        control("Erneut versuchen", "arrow.clockwise", tint: Theme.accent, busy: monitor.pending == .retryFilament) {
+                            Task { await monitor.send(.retryFilament) }
+                        }
+                    }
+                    .disabled(monitor.pending != nil)
                 }
             }
         }
