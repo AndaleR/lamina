@@ -263,7 +263,7 @@ extern "C" void sl_slicer_set_filaments(sl_slicer* s, const sl_filament* f, int 
     s->filaments.change = change ? change : "";
 }
 
-// Spülmenge wie FlushVolCalculator in Bambu Studio (Formel ohne die Messwert-Tabellen)
+// Spülmenge wie FlushVolCalculator in Bambu Studio (Formel ohne die Messwert-Tabellen, AGPL-3.0)
 extern "C" double sl_flush_volume(uint32_t from, uint32_t to, double nozzleVolume, int dual) {
     struct C { double r, g, b, h, s, v, lum; };
     auto conv = [](uint32_t c) {

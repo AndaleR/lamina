@@ -39,6 +39,7 @@ let package = Package(
             resources: [
                 // Druckerprofile aus Bambu Studio (AGPL-3.0), erzeugt mit Tools/gen_bambu_profiles.py
                 .copy("Resources/error_texts.bin"),
+                .copy("Resources/AGPL-3.0.txt"),
                 .copy("Resources/bambu_profiles.json")
             ]
         )

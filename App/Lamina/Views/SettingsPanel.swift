@@ -10,6 +10,7 @@ struct SettingsPanel: View {
     @Bindable var model: AppModel
     @State private var showGcode = false
     @State private var confirmReset = false
+    @State private var showAbout = false
     /// Normal: was man pro Druck entscheidet. Experte: Feinabstimmung.
     @AppStorage("lamina.expertSettings") private var expert = false
 
@@ -31,15 +32,17 @@ struct SettingsPanel: View {
             .buttonStyle(SecondaryButtonStyle(tint: Theme.danger))
             .padding(.top, 4)
 
-            Text("Profile: Bambu Studio (Bambu Lab) und OrcaSlicer-Filamentbibliothek, beide AGPL-3.0")
-                .font(.caption2)
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.bottom, 8)
+            Button { showAbout = true } label: {
+                Label("Über Lamina, Lizenzen und Quellcode", systemImage: "info.circle")
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .padding(.bottom, 8)
         }
         .sheet(isPresented: $showGcode) {
             GcodeEditor(model: model)
                 .largeSheet()
         }
+        .sheet(isPresented: $showAbout) { AboutView() }
         .confirmationDialog("Alle Werte auf das Profil „\(s.processTitle)“ mit „\(s.filamentTitle)“ zurücksetzen?",
                             isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Zurücksetzen", role: .destructive) { model.resetSettings() }
