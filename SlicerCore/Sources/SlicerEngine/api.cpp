@@ -472,6 +472,7 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
     const size_t n2 = layers.size();
     if (groupSlice.empty()) {
         parallelFor(n2, [&](size_t li) { findInternal(layers, li, st); }, sl->cancel);
+        parallelFor(n2, [&](size_t li) { solidifySmall(layers[li], st); }, sl->cancel);
         if (sl->cancel) return SL_RUN_CANCELLED;
         parallelFor(n2, [&](size_t li) {
             generateLayerPaths(layers, li, st);
@@ -483,17 +484,30 @@ static int runImpl(sl_slicer* sl, const sl_settings& st, const std::string& star
         // Skirt, Brim und Stützen gemeinsam (Filament 0), Modelle je Filament
         parallelFor(n2, [&](size_t li) { findInternal(layers, li, st); }, sl->cancel);
         parallelFor(n2, [&](size_t li) { generateLayerPaths(layers, li, st, PART_BASE); }, sl->cancel);
+        std::vector<std::vector<Layer>> parts(groups.size());
         for (size_t g = 0; g < groups.size() && !sl->cancel; ++g) {
-            std::vector<Layer> gl(n2);
+            auto& gl = parts[g];
+            gl.resize(n2);
             for (size_t li = 0; li < n2; ++li) {
                 gl[li].z = layers[li].z; gl[li].h = layers[li].h; gl[li].w = layers[li].w;
                 gl[li].slice = std::move(groupSlice[g][li]);
             }
             // Wo eine andere Farbe darüber oder darunter liegt, ist nichts sichtbar: dort bleibt normales Infill
             parallelFor(n2, [&](size_t li) {
-                if (!gl[li].slice.empty()) gl[li].internal = Intersect(layers[li].internal, gl[li].slice, FillRule::NonZero);
+                if (gl[li].slice.empty()) return;
+                gl[li].internal = Intersect(layers[li].internal, gl[li].slice, FillRule::NonZero);
+                solidifySmall(gl[li], st);
             }, sl->cancel);
-            if (sl->cancel) return SL_RUN_CANCELLED;
+        }
+        if (sl->cancel) return SL_RUN_CANCELLED;
+        // Was unter einer Schicht wirklich nur Infill ist, über alle Farben
+        parallelFor(n2, [&](size_t li) {
+            Paths64 u;
+            for (const auto& gl : parts) u.insert(u.end(), gl[li].internal.begin(), gl[li].internal.end());
+            layers[li].internal = Union(u, FillRule::NonZero);
+        }, sl->cancel);
+        for (size_t g = 0; g < groups.size() && !sl->cancel; ++g) {
+            auto& gl = parts[g];
             parallelFor(n2, [&](size_t li) {
                 generateLayerPaths(gl, li, st, PART_MODEL, &layers);
                 setP(0.50, 0.35, static_cast<double>(++done) / (n2 * groups.size()));

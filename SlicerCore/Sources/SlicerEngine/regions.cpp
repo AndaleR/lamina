@@ -3,6 +3,7 @@
 #include "region_index.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 #include <limits>
 #include <memory>
 
@@ -291,6 +292,82 @@ void orderLoops(Paths64 loops, int type, bool rearSeam, Point64& pos, std::vecto
         for (size_t k = 0; k < loop.size(); ++k) tp.pts.push_back(loop[(start + k) % loop.size()]);
         pos = tp.pts.front();
         out.push_back(std::move(tp));
+    }
+}
+
+// Wände Kontur für Kontur: erst die inneren, gleich danach die zugehörige Außenwand.
+// So fließt das Filament beim Beginn der Außenwand schon, ohne Rückzug davor.
+void orderWalls(std::vector<Paths64> walls, double w, Point64& pos, std::vector<ToolPath>& out) {
+    if (walls[0].size() < 2) {
+        for (size_t k = walls.size(); k-- > 1;) orderLoops(std::move(walls[k]), SL_PATH_INNER_WALL, false, pos, out);
+        orderLoops(std::move(walls[0]), SL_PATH_OUTER_WALL, false, pos, out);
+        return;
+    }
+    // Nachbarn: Schleifen der nächsten Ebene, die höchstens 1,4 Bahnbreiten entfernt verlaufen
+    const double reach = 1.4 * w * SCALE, cell = 2.0 * w * SCALE;
+    const auto key = [&](double x, double y, int dx, int dy) {
+        return (static_cast<uint64_t>(static_cast<int64_t>(std::floor(x / cell)) + dx + (1LL << 30)) << 32)
+             | static_cast<uint32_t>(static_cast<int64_t>(std::floor(y / cell)) + dy + (1LL << 30));
+    };
+    const auto sample = [&](const Path64& p, const auto& use) {
+        for (size_t i = 0; i < p.size(); ++i) {
+            const Point64 a = p[i], b = p[(i + 1) % p.size()];
+            const int n = std::max(1, static_cast<int>(std::ceil(Distance(a, b) / (0.5 * w * SCALE))));
+            for (int k = 0; k < n; ++k)
+                use(static_cast<double>(a.x) + static_cast<double>(b.x - a.x) * k / n, static_cast<double>(a.y) + static_cast<double>(b.y - a.y) * k / n);
+        }
+    };
+    std::vector<std::vector<std::vector<size_t>>> inner(walls.size()); // [Ebene][Schleife] → Schleifen der Ebene darunter
+    for (size_t k = 0; k + 1 < walls.size(); ++k) {
+        inner[k].resize(walls[k].size());
+        std::unordered_map<uint64_t, std::vector<std::pair<Point64, size_t>>> grid;
+        for (size_t i = 0; i < walls[k].size(); ++i)
+            sample(walls[k][i], [&](double x, double y) { grid[key(x, y, 0, 0)].push_back({Point64(x, y), i}); });
+        for (size_t j = 0; j < walls[k + 1].size(); ++j) {
+            std::vector<bool> hit(walls[k].size(), false);
+            sample(walls[k + 1][j], [&](double x, double y) {
+                for (int dx = -1; dx <= 1; ++dx)
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const auto it = grid.find(key(x, y, dx, dy));
+                        if (it == grid.end()) continue;
+                        for (const auto& q : it->second)
+                            if (!hit[q.second] && std::hypot(static_cast<double>(q.first.x) - x, static_cast<double>(q.first.y) - y) < reach) hit[q.second] = true;
+                    }
+            });
+            for (size_t i = 0; i < hit.size(); ++i) if (hit[i]) inner[k][i].push_back(j);
+        }
+    }
+    std::vector<std::vector<bool>> used(walls.size());
+    for (size_t k = 0; k < walls.size(); ++k) used[k].assign(walls[k].size(), false);
+    for (size_t n = 0; n < walls[0].size(); ++n) {
+        double best = std::numeric_limits<double>::max();
+        size_t bi = walls[0].size();
+        for (size_t i = 0; i < walls[0].size(); ++i) {
+            if (used[0][i]) continue;
+            for (const auto& p : walls[0][i]) {
+                const double d = DistanceSqr(pos, p);
+                if (d < best) { best = d; bi = i; }
+            }
+        }
+        if (bi == walls[0].size()) break;
+        std::vector<Paths64> take(walls.size());
+        std::vector<size_t> level{bi};
+        used[0][bi] = true;
+        take[0].push_back(walls[0][bi]);
+        for (size_t k = 0; k + 1 < walls.size() && !level.empty(); ++k) {
+            std::vector<size_t> next;
+            for (size_t i : level)
+                for (size_t j : inner[k][i])
+                    if (!used[k + 1][j]) { used[k + 1][j] = true; next.push_back(j); take[k + 1].push_back(walls[k + 1][j]); }
+            level = std::move(next);
+        }
+        for (size_t k = walls.size(); k-- > 1;) orderLoops(std::move(take[k]), SL_PATH_INNER_WALL, false, pos, out);
+        orderLoops(std::move(take[0]), SL_PATH_OUTER_WALL, false, pos, out);
+    }
+    for (size_t k = walls.size(); k-- > 1;) { // nichts verlieren
+        Paths64 rest;
+        for (size_t j = 0; j < walls[k].size(); ++j) if (!used[k][j]) rest.push_back(walls[k][j]);
+        if (!rest.empty()) orderLoops(std::move(rest), SL_PATH_INNER_WALL, false, pos, out);
     }
 }
 
@@ -634,6 +711,17 @@ void findInternal(std::vector<Layer>& layers, size_t li, const sl_settings& s) {
     if (!below.empty()) L.internal = Intersect(above, below, FillRule::NonZero);
 }
 
+void solidifySmall(Layer& L, const sl_settings& s) {
+    if (L.internal.empty() || s.infill_density <= 0.001 || s.infill_density >= 0.99) return;
+    const double sp = L.w - L.h * (1.0 - kPi / 4.0);
+    const double inset = L.w + (std::max(1, s.wall_count) - 1) * sp + sp * 0.5 - L.w * 0.15;
+    const Paths64 fill = Intersect(offset(L.slice, -inset), L.internal, FillRule::NonZero);
+    Paths64 small;
+    for (auto& a : splitIslands(fill))
+        if (Area(a) < 15.0 * SCALE * SCALE) small.insert(small.end(), a.begin(), a.end());
+    if (!small.empty()) L.internal = Difference(L.internal, offset(small, 0.05), FillRule::NonZero);
+}
+
 void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings& s, int parts,
                         const std::vector<Layer>* whole) {
     Layer& L = layers[li];
@@ -799,9 +887,7 @@ void generateLayerPaths(std::vector<Layer>& layers, size_t li, const sl_settings
             continue;
         }
         const size_t firstWall = out.size();
-        for (long k = static_cast<long>(walls.size()) - 1; k >= 1; --k)
-            orderLoops(walls[k], SL_PATH_INNER_WALL, false, pos, out);
-        orderLoops(walls[0], SL_PATH_OUTER_WALL, false, pos, out);
+        orderWalls(walls, w, pos, out);
         orderThin(std::move(thin), pos, out);
         if (below) gradeWalls(out, firstWall, *below, w);
 
@@ -1010,9 +1096,16 @@ void placeSeams(std::vector<Layer>& layers, int mode) {
     if (mode == SL_SEAM_NEAREST) return;
     std::vector<Point64> last, now;
     uint32_t rnd = 12345;
+    const auto turn = [](ToolPath& tp, size_t at) {
+        if (!at) return;
+        std::rotate(tp.pts.begin(), tp.pts.begin() + static_cast<long>(at), tp.pts.end());
+        if (!tp.grade.empty()) std::rotate(tp.grade.begin(), tp.grade.begin() + static_cast<long>(at), tp.grade.end());
+        if (!tp.width.empty()) std::rotate(tp.width.begin(), tp.width.begin() + static_cast<long>(at), tp.width.end());
+    };
     for (size_t li = 0; li < layers.size(); ++li) {
         now.clear();
-        for (auto& tp : layers[li].paths) {
+        for (size_t ti = 0; ti < layers[li].paths.size(); ++ti) {
+            ToolPath& tp = layers[li].paths[ti];
             const size_t n = tp.pts.size();
             if (tp.type != SL_PATH_OUTER_WALL || !tp.closed || n < 3) continue;
             size_t at = 0;
@@ -1060,9 +1153,9 @@ void placeSeams(std::vector<Layer>& layers, int mode) {
                         const Point64 a = walk(-1), b = walk(1);
                         const double ux = static_cast<double>(p.x - a.x), uy = static_cast<double>(p.y - a.y);
                         const double vx = static_cast<double>(b.x - p.x), vy = static_cast<double>(b.y - p.y);
-                        const double turn = std::atan2(ux * vy - uy * vx, ux * vx + uy * vy); // > 0: Außenecke
-                        if (turn < -0.35) cost -= 1.5 * std::min(-turn, 1.8);
-                        else if (turn > 0.35) cost -= 0.9 * std::min(turn, 1.8);
+                        const double bend = std::atan2(ux * vy - uy * vx, ux * vx + uy * vy); // > 0: Außenecke
+                        if (bend < -0.35) cost -= 1.5 * std::min(-bend, 1.8);
+                        else if (bend > 0.35) cost -= 0.9 * std::min(bend, 1.8);
                         double near = 1e300;
                         for (const auto& q : last) near = std::min(near, Distance(p, q) / SCALE);
                         cost += near < 6 ? 0.7 * near : 4.2 + 0.5 * back;
@@ -1072,12 +1165,21 @@ void placeSeams(std::vector<Layer>& layers, int mode) {
                     if (cost < best - 1e-9) { best = cost; at = k; }
                 }
             }
-            if (at) {
-                std::rotate(tp.pts.begin(), tp.pts.begin() + static_cast<long>(at), tp.pts.end());
-                if (!tp.grade.empty()) std::rotate(tp.grade.begin(), tp.grade.begin() + static_cast<long>(at), tp.grade.end());
-                if (!tp.width.empty()) std::rotate(tp.width.begin(), tp.width.begin() + static_cast<long>(at), tp.width.end());
-            }
+            turn(tp, at);
             now.push_back(tp.pts.front());
+            // Die Innenwände direkt davor enden neben der Naht: kein Rückzug vor der Außenwand
+            for (size_t j = ti; j-- > 0;) {
+                ToolPath& in = layers[li].paths[j];
+                if (in.type != SL_PATH_INNER_WALL || !in.closed || in.pts.size() < 3 || in.filament != tp.filament) break;
+                size_t near = 0;
+                double d0 = 1e300;
+                for (size_t k = 0; k < in.pts.size(); ++k) {
+                    const double d = Distance(in.pts[k], tp.pts.front());
+                    if (d < d0) { d0 = d; near = k; }
+                }
+                if (d0 > 2.0 * SCALE * static_cast<double>(ti - j)) break;
+                turn(in, near);
+            }
         }
         if (!now.empty()) last = now;
     }

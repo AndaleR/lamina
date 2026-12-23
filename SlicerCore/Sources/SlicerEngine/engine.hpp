@@ -154,6 +154,9 @@ std::vector<std::vector<Paths64>> colorSlices(const ColorPart& part, const std::
 void computeSupports(std::vector<Layer>& layers, const sl_settings& s,
                      const std::atomic<bool>& cancel, const std::function<void(double)>& progress);
 enum LayerParts { PART_BASE = 1 /* Skirt, Brim, Stützen */, PART_MODEL = 2, PART_ALL = 3 };
+// Nimmt winzige Flächen aus Layer::internal heraus: sie werden voll gefüllt. Nach findInternal für alle Schichten
+// aufrufen, damit die Schicht darüber sie nicht für Infill hält und als Brücke mit zu viel Material druckt.
+void solidifySmall(Layer& L, const sl_settings& s);
 // Füllt Layer::internal; vor generateLayerPaths für alle Schichten aufrufen
 void findInternal(std::vector<Layer>& layers, size_t li, const sl_settings& s);
 // whole: alle Objekte zusammen (bei mehreren Filamenten), sonst layers selbst
